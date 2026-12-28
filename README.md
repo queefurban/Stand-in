@@ -10,7 +10,7 @@ It's made for humanoid avatars of any kind, furry ones above all, the way people
 
 ## What you need
 
-- GTA VI, Xbox version 1.0.2.1, already running with VODKA or vodka-rdna
+- GTA VI, Xbox version 1.0.2.1, already running with VODKA or vodka-rdna. Another launcher may work if VIper can load into it, but none has been tested
 - [VIper](https://viper-mods.com), which loads the mod
 - [Blender](https://www.blender.org/download/) 4.2 or newer. It works in the background, you never have to open it
 - Your avatar as a `.vrm` file. How to get one from Unity: [stand-in/README.md](stand-in/README.md#get-your-avatar-as-a-vrm)
@@ -24,6 +24,8 @@ It's made for humanoid avatars of any kind, furry ones above all, the way people
 4. Start the game, save, and press **F2**.
 
 Both steps have an **Undo**.
+
+**Game not found, or another launcher?** Press **Choose game folder** in the installer and pick the folder that has `game_scarlett_master.exe` in it. In VIper, turn on your launcher under **Your runtimes**. The setup guide has the details under "Pick the game folder yourself".
 
 ## Good to know
 

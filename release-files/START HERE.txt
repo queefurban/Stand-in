@@ -9,7 +9,8 @@ included. This file is the short version.
 
 WHAT YOU NEED
 
-  - GTA VI, Xbox version 1.0.2.1, running with VODKA or vodka-rdna
+  - GTA VI, Xbox version 1.0.2.1, running with VODKA or vodka-rdna. Other launchers
+    may work if VIper can load into them, but nobody has tested one.
   - VIper (now called "VIper Mod Manager"), opened once and turned on for VODKA.
     It loads the mod. Get it from https://viper-mods.com, not from anywhere else:
     unpack its zip and start install.bat.
@@ -30,6 +31,10 @@ SET IT UP
   6. Start the game the way you always do. SAVE YOUR GAME.
   7. Play as that character and press F2. The avatar goes on after a few seconds.
      F2 again brings the original back.
+
+Game not found, or another launcher than VODKA? Press "Choose game folder" in the
+installer and pick the folder that has game_scarlett_master.exe in it. The setup
+guide says how to find it, and what to turn on in VIper for your launcher.
 
 If Windows warns about a file: "More info", then "Run anyway".
 If your antivirus removes a file: it doesn't know this mod. Only

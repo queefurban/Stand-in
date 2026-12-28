@@ -6,7 +6,7 @@ param(
     [string]$Viper = (Join-Path $env:LOCALAPPDATA 'VIper'),
     [string]$Roaming = $env:APPDATA,
     [string]$Library = (Join-Path $env:USERPROFILE 'Stand-In library'),
-    [string]$Running = 'vodka|vodka-znver.*|tequila|viper.*|game_scarlett_master',
+    [string]$Running = 'vodka|vodka-znver.*|tequila|viper.*|game_scarlett_master|(darner|larp|victory|clancy).*',
     [string]$Out = '',
     [string]$Picture = ''
 )
@@ -36,7 +36,7 @@ function Write-History($list) {
     if ($list.Count) {
         Write-Bytes $history $utf8.GetBytes((ConvertTo-Json -InputObject $list -Depth 5))
         $top = $list[-1]
-        Write-Bytes $mark $utf8.GetBytes((ConvertTo-Json -InputObject ([pscustomobject]@{ version = $top.version; sha256 = $top.sha256 })))
+        Write-Bytes $mark $utf8.GetBytes((ConvertTo-Json -InputObject ([pscustomobject]@{ version = $top.version; sha256 = $top.sha256; game = $top.game })))
     }
     else { foreach ($f in $history, $mark) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f -Force } } }
 }
@@ -68,6 +68,7 @@ function Find-Game($launchers) {
     $try = @($launchers | ForEach-Object { $_.game })
     $f = Join-Path $Viper '.viper-update-state.toml'
     if (Test-Path -LiteralPath $f) { $m = [regex]::Match((Read-Text $f), "(?m)^game_exe\s*=\s*(['""])(.+?)\1"); if ($m.Success) { $try += Split-Path -Parent ($m.Groups[2].Value -replace '\\\\', '\') } }
+    $h = @(Read-History); if ($h) { $try = @($h[-1].game) + $try }   # the folder from the last install, which may have been picked by hand
     foreach ($g in $try) { if (Test-Game $g) { return (Get-Item -LiteralPath $g).FullName } }
     ''
 }
@@ -99,10 +100,15 @@ function Get-Look([string]$chosen) {
     try { $r.package = Get-Package } catch { Say 'no' $_.Exception.Message; return [pscustomobject]$r }
     $r.launchers = @(Get-Launchers)
     $names = @($r.launchers | ForEach-Object { $_.name } | Select-Object -Unique)
-    if ($names) { Say 'yes' "$(Join-And $names) found" } else { Say 'no' 'VODKA was not found. Install it, start the game with it once, then press Look again.' }
+    if ($names) { Say 'yes' "$(Join-And $names) found" } else { Say 'warn' "VODKA was not found. You can go on with another launcher, but the mod is only tested with VODKA and vodka-rdna. If you do use VODKA, start the game with it once, then press Look again." }
 
-    if ($chosen) { $r.game = if (Test-Game $chosen) { (Get-Item -LiteralPath $chosen).FullName } else { '' } } else { $r.game = Find-Game $r.launchers }
-    if (-not $r.game) { Say 'no' 'The game folder was not found. Choose the folder that has game_scarlett_master.exe in it.' }
+    if ($chosen) {
+        # also right when the mods folder in it was picked, or the folder around it
+        $near = @($chosen, (Split-Path -Parent $chosen)) + @(Get-ChildItem -LiteralPath $chosen -Directory -ErrorAction SilentlyContinue | ForEach-Object { $_.FullName })
+        foreach ($g in $near) { if (Test-Game $g) { $r.game = (Get-Item -LiteralPath $g).FullName; break } }
+    }
+    else { $r.game = Find-Game $r.launchers }
+    if (-not $r.game) { Say 'no' $(if ($chosen) { "That isn't the game folder: $chosen. Press Choose game folder and pick the one that has game_scarlett_master.exe in it." } else { 'The game folder was not found. Press Choose game folder and pick the one that has game_scarlett_master.exe in it.' }) }
     else {
         $v = Get-Version $r.game
         if ($v -eq $NEEDS) { Say 'yes' "Game version $v in $($r.game)" } else { Say 'no' "Your game is version $v. The mod only works with $NEEDS." }
@@ -115,6 +121,7 @@ function Get-Look([string]$chosen) {
         Say 'yes' (("VIper $v").Trim() + ' found')
         $with = @($r.launchers | Where-Object { $_.loader }); $without = @($r.launchers | Where-Object { -not $_.loader })
         if ($r.launchers -and -not $with) { Say 'warn' "VIper isn't connected to $(Join-And $names) yet, so the mod wouldn't start. Open VIper and turn it on for VODKA. You can install before or after that." }
+        elseif (-not $r.launchers) { Say 'warn' "I can't see whether VIper is turned on for your launcher. Check it in VIper, on the Launcher page under Your runtimes. Without that the mod doesn't start." }
         elseif ($without) { Say 'warn' "VIper is connected to $(Join-And $with.name) but not to $(Join-And $without.name). Avatars only work where it is connected." }
     }
     $r.open = Get-Open
@@ -235,7 +242,7 @@ function New-Report([string]$chosen) {
 
         $take = New-Object Collections.ArrayList; $add = { param($p, $as, $a, $b) if ($p -and (Test-Path -LiteralPath $p -PathType Leaf)) { [void]$take.Add(@($p, $as, $a, $b)) } }
         if ($l.game) { & $add (Join-Path $l.game "mods\$LOG") 'avatar-mod.log' 3MB 3MB; & $add (Join-Path $l.game "mods\$TOML") 'settings-game.toml' 1MB 1MB }
-        & $add (Join-Path $Viper "mods\$TOML") 'settings-viper.toml' 1MB 1MB; & $add (Join-Path $Viper 'logs\viper-core.log') 'viper-core.log' 1MB 1MB; & $add $history 'installs.json' 1MB 1MB
+        & $add (Join-Path $Viper "mods\$TOML") 'settings-viper.toml' 1MB 1MB; & $add (Join-Path $Viper 'runtimes.toml') 'viper-runtimes.toml' 100KB 100KB; & $add (Join-Path $Viper 'launcher.log') 'viper-launcher.log' 200KB 400KB; & $add (Join-Path $Viper 'logs\viper-core.log') 'viper-core.log' 1MB 1MB; & $add $history 'installs.json' 1MB 1MB
         foreach ($x in $l.launchers) {
             & $add $x.log "$($x.name)-launcher.log" 300KB 2MB; & $add (Join-Path $x.root 'vise.log') "$($x.name)-vise.log" 200KB 400KB
             foreach ($f in @(Find-Files $x.data '*\crashes.log') + @(Find-Files $x.data '*\settings.ini')) { & $add $f.FullName "$($x.name)-$($f.Name)" 50KB 300KB }
@@ -310,7 +317,7 @@ function Update-Window {
     $list.ResumeLayout()
     $title.Text = if ($l.package) { "Avatar mod, $($l.package.version)" } else { 'Avatar mod' }
     $bGo.Visible = -not $l.stop -and -not $l.done
-    $bUndo.Visible = $l.undo; $bFolder.Visible = -not $l.game -or [bool]$script:chosen
+    $bUndo.Visible = $l.undo; $bFolder.Visible = -not $l.done -or [bool]$script:chosen
     $l
 }
 function Invoke-Step($what) {

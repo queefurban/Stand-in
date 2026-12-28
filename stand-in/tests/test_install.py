@@ -181,14 +181,16 @@ with tempfile.TemporaryDirectory(prefix="standin-test-") as root:
     ok("fresh: both installed", I.status()["jason"]["file"] == "SI_cat_1_muspo_jason.glb" and I.status()["lucia"]["file"] == "SI_cat_1_lucia.glb")
     ok("fresh: undo goes back to the original", I.undo("jason")["file"] == install.NONE and I.undo("lucia")["file"] == install.NONE and read(toml) == empty and not os.listdir(os.path.join(game, "mods", "models")))
     for k, sub, body in (("APPDATA", os.path.join("app.x.vodka", "launcher-config.json"), json.dumps({"paths": {"gameDir": game}})),
+                         ("LOCALAPPDATA", os.path.join("VIper", "avatar-mod", "installed.json"), json.dumps({"version": "1", "sha256": "", "game": game})),
                          ("LOCALAPPDATA", os.path.join("VIper", ".viper-update-state.toml"), "game_exe = '" + game + "\\game_scarlett_master.exe'\n")):
         for j in ("APPDATA", "LOCALAPPDATA"):
             os.environ[j] = os.path.join(root, "nowhere")
         os.environ[k] = os.path.join(root, k)
         f = os.path.join(root, k, sub)
-        os.makedirs(os.path.dirname(f))
+        os.makedirs(os.path.dirname(f), exist_ok=True)
         write(f, body.encode())
         ok(f"finds the game through {os.path.basename(f)}", install.find_game() == os.path.normpath(game), install.find_game())
+        os.remove(f)
 
     # why an avatar didn't show up, from the mod's own log
     game = os.path.join(root, "said")

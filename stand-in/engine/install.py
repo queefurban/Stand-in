@@ -42,7 +42,7 @@ def running():
     except (OSError, subprocess.SubprocessError):
         return ["(the list of running programs couldn't be read)"]
     names = {line.split('","')[0].strip('"') for line in out.splitlines() if line.startswith('"')}
-    return sorted(n for n in names if n == "vodka.exe" or n.startswith("viper") or n.startswith("game_scarlett"))
+    return sorted(n for n in names if n == "vodka.exe" or n.startswith(("viper", "game_scarlett", "darner", "larp", "victory", "clancy")))
 
 
 def is_game(folder):
@@ -50,8 +50,13 @@ def is_game(folder):
 
 
 def launchers():
-    """Game folders that VODKA's launchers and VIper have in their own settings."""
+    """Game folders that the mod's installer, VODKA's launchers and VIper have in their own settings."""
     out = []
+    try:
+        with open(os.path.join(os.environ.get("LOCALAPPDATA", ""), "VIper", "avatar-mod", "installed.json"), encoding="utf-8-sig") as h:
+            out.append(json.load(h).get("game"))
+    except (OSError, ValueError, AttributeError):
+        pass
     for f in sorted(glob.glob(os.path.join(glob.escape(os.environ.get("APPDATA", "")), "app.*", "launcher-config.json")), key=os.path.getmtime, reverse=True):
         try:
             with open(f, encoding="utf-8-sig") as h:
