@@ -732,7 +732,7 @@ function drawMod() {
     return b;
   };
   const now = !m.found ? 'The avatar mod isn\'t installed. Run its installer first.' : m.version ? `Avatar mod ${m.version} is installed.` : 'The avatar mod is installed.';
-  const old = m.found && !['detail', 'waist', 'fingers', 'face', 'weight', 'cloth', 'twist', 'portrait', 'hips'].every((k) => m.can.includes(k)) ? ' It is older than this Stand-In and leaves some features out.' : '';
+  const old = m.found && !['detail', 'waist', 'fingers', 'face', 'weight', 'cloth', 'twist', 'portrait', 'hips', 'chest', 'first'].every((k) => m.can.includes(k)) ? ' It is older than this Stand-In and leaves some features out.' : '';
   box.replaceChildren(make('p', { textContent: now + old }), make('p', { className: 'small', textContent: `Stand-In ${S.version}. Your avatars and settings are kept in ${S.library}.` }));
   if (m.new) box.append(act('update', `Update to ${m.new}`, 'Update the avatar mod?', 'Close the game first. The installed mod file is backed up, so you can go back to it here.', 'Update'));
   if (m.undo) box.append(act('undo', 'Go back to the earlier mod', 'Go back to the earlier mod?', 'The mod file from before the last update is put back. Your avatars stay.', 'Go back'));

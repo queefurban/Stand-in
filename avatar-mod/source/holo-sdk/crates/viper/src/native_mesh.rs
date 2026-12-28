@@ -2396,6 +2396,7 @@ pub fn gpu_refresh(_gpu:usize,_len:usize)->Option<u64>{None}
 struct HostPatch {
     flex:Option<Flex>,
     springs:Option<SpringSim>,
+    fold:Option<HeadFold>,
     drawable: usize,
     private_entry: Option<(usize,usize)>,
     /// far-copy: the drawable for the medium and low detail slots (0 = none, the near one is used).
@@ -6170,7 +6171,7 @@ impl NativePedMeshSwap {
             };
             let mut patch = HostPatch {
                 drawable:cand.drw,
-                private_entry:None, far_drw:0, flex:None, springs:None,
+                private_entry:None, far_drw:0, flex:None, springs:None, fold:None,
                 lod0,
                 orig_lod_count,
                 vb_cpu: cand.gd.vb_gpu_addr,
@@ -6285,6 +6286,9 @@ impl NativePedMeshSwap {
                 patch.flex=Flex::new(owner,built,&b.order,asset,&folds,&aim_offsets,&relaxed,&right_grip,&cand.map, &unsafe {SoaTemplate::from_live(cand.gd.vdecl,cand.gd.vb)?});
                 if patch.flex.is_none() && NATIVE_SPRINGS.load(core::sync::atomic::Ordering::Relaxed) {
                     patch.springs=SpringSim::new(owner,m,built,&b.order,asset,&cand.map,cand.idx).map(SpringSim::heavy_init).map(|x| x.light_init(built)).map(|x| x.sheet_init(built,&b.order,asset,&cand.map));
+                }
+                if patch.flex.is_none() {
+                    patch.fold=HeadFold::new(owner,built,&b.order,asset,cand.idx);
                 }
                 if let Some((_,moves,ids))=far_plan.as_ref().filter(|p|p.0==cand.idx) {
                     let stride=unsafe{SoaTemplate::from_live(cand.gd.vdecl,cand.gd.vb)}.map_or(0,|t|t.strides[20] as usize);
@@ -9991,6 +9995,292 @@ impl NativePedMeshSwap {
         let armed=ped.is_armed().unwrap_or(false);
         for part in &mut self.parts{if let Some(flex)=part.flex.as_mut(){flex.step(now,state,bike,armed,armed && aiming);}}
         self.tick_springs(ped,now);
+        self.tick_fold(ped,now);
+    }
+
+    /// First person: see HeadFold.
+    fn tick_fold(&mut self,ped:&Ped<'_>,now:u64){
+        let Some(cam)=*CAMERA_NOW.lock() else{return};
+        let (Ok(head),Ok([r,f,u]))=(ped.head_position(),ped.entity().basis())else{return};
+        let skel=ped_skeleton(ped);
+        let Some(view)=(unsafe{crate::facial::SkeletonBufferView::from_skeleton(skel)})else{return};
+        let e:SprM3=[[r.x,f.x,u.x],[r.y,f.y,u.y],[r.z,f.z,u.z]];
+        for part in &mut self.parts{
+            if let Some(x)=part.fold.as_mut(){x.step(skel,&view,&e,[head.x,head.y,head.z],cam,part.springs.as_mut(),now);}
+        }
+    }
+}
+
+pub static NATIVE_HEAD_FOLD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+pub static NATIVE_HEAD_FOLD_M: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x3e75_c28f);
+pub static CAMERA_NOW: viper_rt::sys::Mutex<Option<[f32; 3]>> = viper_rt::sys::Mutex::new(None);
+
+// headfold pure begin
+/// How close around the camera everything but the arms goes too (metres).
+const FOLD_BALL: f32 = 0.20;
+
+/// Distance of `p` from the line between `a` and `b`.
+fn fold_dist(p: [f32; 3], a: [f32; 3], b: [f32; 3]) -> f32 {
+    let (d, v) = (spr_sub(b, a), spr_sub(p, a));
+    let l = d[0] * d[0] + d[1] * d[1] + d[2] * d[2];
+    let t = if l > 1e-9 { ((v[0] * d[0] + v[1] * d[1] + v[2] * d[2]) / l).clamp(0.0, 1.0) } else { 0.0 };
+    spr_len(spr_sub(v, spr_mul(d, t)))
+}
+
+/// Whether the camera is in the head. The picture shown is a frame old, so at speed the head has moved on: its way since the last look counts.
+#[derive(Clone, Copy, Default)]
+struct FoldGate {
+    on: bool,
+    near: u8,
+    out_since: u64,
+    head: Option<[f32; 3]>,
+}
+impl FoldGate {
+    /// The distance used, and whether the head is to be away now.
+    fn look(&mut self, cam: [f32; 3], head: [f32; 3], limit: f32, now: u64) -> (f32, bool) {
+        // a jump of more than 6 m in one look is a teleport or another character
+        let was = self.head.filter(|h| spr_len(spr_sub(*h, head)) < 6.0).unwrap_or(head);
+        self.head = Some(head);
+        let d = fold_dist(cam, was, head);
+        if !d.is_finite() {
+            return (d, self.on);
+        }
+        if !self.on {
+            self.near = if d < limit { self.near + 1 } else { 0 };
+            self.on = self.near >= 2;
+            self.out_since = 0;
+        } else if d < limit * 1.7 {
+            self.out_since = 0;
+        } else if self.out_since == 0 {
+            self.out_since = now.max(1);
+        } else if now.saturating_sub(self.out_since) >= 150 {
+            *self = FoldGate { head: self.head, ..Default::default() };
+        }
+        (d, self.on)
+    }
+}
+
+/// Whether a point goes: mostly on head and neck, or close to one of the camera's places.
+fn fold_takes(p: [f32; 3], head: bool, eyes: &[[f32; 3]]) -> bool {
+    head || eyes.iter().any(|e| spr_len(spr_sub(p, *e)) < FOLD_BALL)
+}
+// headfold pure end
+
+struct FoldPoint {
+    k: u32,
+    at: [f32; 3],
+    rest: u64,
+    head: bool,
+    gone: bool,
+}
+
+struct HeadFold {
+    owner: usize,
+    cpu: usize,
+    gpu: usize,
+    ch0: usize,
+    comp: usize,
+    lo: [f32; 3],
+    sc: [f32; 3],
+    pts: Vec<FoldPoint>,
+    skel: usize,
+    /// head and chest: bone, resting place and turn
+    bones: Vec<(usize, [f32; 3], [f32; 4])>,
+    to: u64,
+    gate: FoldGate,
+    looks: u32,
+    lines: u32,
+    seen: (f32, f32),
+    notes: u32,
+    note_at: u64,
+}
+
+impl HeadFold {
+    fn new(owner: usize, b: &BuiltSoaVb, order: &[u32], a: &GlbAsset, comp: usize) -> Option<Self> {
+        let ch0 = b.channel_offsets[0] as usize;
+        let n = b.vert_count as usize;
+        if ch0 == 0 || order.len() < n || b.bytes.len() < ch0 + n * 8 {
+            return None;
+        }
+        let hf = |i: usize| f32::from_le_bytes(b.bytes[i * 4..i * 4 + 4].try_into().unwrap_or([0; 4]));
+        let (lo, sc) = ([hf(24), hf(25), hf(26)], [hf(28), hf(29), hf(30)]);
+        if !lo.iter().chain(&sc).all(|x| x.is_finite()) || sc.iter().any(|x| *x <= 0.0) {
+            return None;
+        }
+        let kind: Vec<u8> = a.joint_names.iter().map(|j| {
+            let j = j.to_ascii_lowercase();
+            if j == "head" || j.starts_with("neck") { 1 } else if ["arm", "hand", "finger"].iter().any(|x| j.contains(x)) { 2 } else { 0 }
+        }).collect();
+        let mut pts = Vec::new();
+        for k in 0..n {
+            let id = order[k] as usize;
+            let (Some(j), Some(w)) = (a.joints.get(id), a.weights.get(id)) else { continue };
+            let share = |t: u8| (0..4).filter(|&s| kind.get(j[s] as usize) == Some(&t)).map(|s| w[s]).sum::<f32>();
+            let all: f32 = w.iter().sum();
+            if !(all > 0.0) {
+                continue;
+            }
+            let (head, arm) = (share(1) / all > 0.5, share(2) / all >= 0.3);
+            if !head && arm {
+                continue;
+            }
+            let o = ch0 + k * 8;
+            let rest = u64::from_le_bytes(b.bytes[o..o + 8].try_into().unwrap_or([0; 8]));
+            let q = spr_unpack(rest);
+            pts.push(FoldPoint { k: k as u32, at: [lo[2] + q[2] as f32 * sc[2], lo[1] + q[1] as f32 * sc[1], lo[0] + q[0] as f32 * sc[0]], rest, head, gone: false });
+        }
+        let heads = pts.iter().filter(|p| p.head).count();
+        if heads == 0 {
+            return None;
+        }
+        let cpu = rd_chk::<usize>(owner + nm::SGA_BUF_CPU_PTR)?;
+        let gpu = rd_chk::<usize>(owner + nm::SGA_BUF_GPU_ADDR)?;
+        if !plausible(cpu) || cpu != gpu || !nm_is_writable(cpu + ch0, n * 8) {
+            return None;
+        }
+        crate::log!("first person comp[{comp}]: {heads} points on head and neck go while the camera is inside the head (native_first_person)");
+        Some(Self { owner, cpu, gpu, ch0, comp, lo, sc, pts, skel: 0, bones: Vec::new(), to: 0, gate: FoldGate::default(), looks: 0, lines: 0, seen: (0.0, 0.0), notes: 0, note_at: 0 })
+    }
+
+    fn ready(&mut self, skel: usize) -> bool {
+        if self.skel == skel {
+            return !self.bones.is_empty();
+        }
+        self.skel = skel;
+        self.bones.clear();
+        let (p, r) = (crate::bone_rig::bind_object_positions(skel), crate::bone_rig::bind_object_rotations(skel));
+        for name in ["Head", "Spine3"] {
+            let b = skeleton_bone_index(skel, weight_bone(name)).map(|b| b as usize);
+            match b.and_then(|b| Some((b, p.get(b).copied().flatten()?, r.get(b).copied().flatten()?))) {
+                Some(x) => self.bones.push(x),
+                None if name == "Head" => {
+                    crate::log!("first person comp[{}]: no head bone in skeleton {skel:#x}; the head stays", self.comp);
+                    return false;
+                }
+                None => {}
+            }
+        }
+        // the joint in the stream's own numbers (axes: see SpringSim::new)
+        let h = self.bones[0].1;
+        let at = [h[2], h[1], h[0]];
+        let max = [16_777_215.0f32, 16_777_215.0, 65_535.0];
+        let mut q = [0u64; 3];
+        for i in 0..3 {
+            q[i] = ((at[i] - self.lo[i]) / self.sc[i] + 0.5).clamp(0.0, max[i]) as u64;
+        }
+        self.to = spr_pack(q);
+        true
+    }
+
+    /// The camera's place in the resting body, as seen from head and chest.
+    fn eyes(&self, view: &crate::facial::SkeletonBufferView, e: &SprM3, from_head: [f32; 3]) -> Vec<[f32; 3]> {
+        let d = [0, 1, 2].map(|i| e[0][i] * from_head[0] + e[1][i] * from_head[1] + e[2][i] * from_head[2]);
+        let read = |b: usize| view.bone_to_slot(b).and_then(|s| view.read_object(s)).filter(|o| o.trans.iter().take(3).chain(&o.rot).all(|x| x.is_finite()));
+        let Some(h) = read(self.bones[0].0) else { return Vec::new() };
+        let cam = [h.trans[0] + d[0], h.trans[1] + d[1], h.trans[2] + d[2]];
+        self.bones.iter().filter_map(|&(b, p, r)| {
+            let o = read(b)?;
+            let q = spr_qnorm(crate::facial::quat_mul(o.rot, [-r[0], -r[1], -r[2], r[3]]));
+            let m = spr_quat_mat(q);
+            let v = [cam[0] - o.trans[0], cam[1] - o.trans[1], cam[2] - o.trans[2]];
+            Some(spr_add(p, [0, 1, 2].map(|i| m[0][i] * v[0] + m[1][i] * v[1] + m[2][i] * v[2])))
+        }).collect()
+    }
+
+    fn step(&mut self, skel: usize, view: &crate::facial::SkeletonBufferView, e: &SprM3, head: [f32; 3], cam: [f32; 3], sp: Option<&mut SpringSim>, now: u64) {
+        use core::sync::atomic::Ordering::Relaxed;
+        let was = self.gate.on;
+        let (d, on) = if NATIVE_HEAD_FOLD.load(Relaxed) && self.ready(skel) {
+            self.gate.look(cam, head, f32::from_bits(NATIVE_HEAD_FOLD_M.load(Relaxed)), now)
+        } else {
+            self.gate = FoldGate::default();
+            (0.0, false)
+        };
+        if !on && !was {
+            // says where the camera is: once at the start, and when it is close but not close enough
+            let near = d < 0.7;
+            if self.notes == 0 && d < 1000.0 || near && self.notes < 9 && now >= self.note_at {
+                self.notes += 1;
+                self.note_at = now + 5000;
+                crate::log!("first person comp[{}]: camera {d:.3} m from the head bone, the head stays (goes under {:.2} m)", self.comp, f32::from_bits(NATIVE_HEAD_FOLD_M.load(Relaxed)));
+            }
+            return;
+        }
+        if on {
+            self.seen = if was { (self.seen.0.min(d), self.seen.1.max(d)) } else { (d, d) };
+            self.looks = if was { self.looks.wrapping_add(1) } else { 0 };
+            if self.looks % 10 != 0 {
+                return;
+            }
+            let eyes = self.eyes(view, e, spr_sub(cam, head));
+            let mut new = false;
+            for p in self.pts.iter_mut().filter(|p| !p.gone) {
+                p.gone = fold_takes(p.at, p.head, &eyes);
+                new |= p.gone;
+            }
+            if new {
+                self.put(sp);
+            }
+            if !was && self.lines < 12 {
+                self.lines += 1;
+                let h = self.bones[0].1;
+                crate::log!("first person comp[{}]: camera {d:.3} m from the head bone, {:?} from its joint at rest: {} points away", self.comp, eyes.first().map(|x| spr_sub(*x, h).map(|v| (v * 1000.0) as i32)), self.pts.iter().filter(|p| p.gone).count());
+            }
+        } else {
+            let back: Vec<usize> = (0..self.pts.len()).filter(|&i| self.pts[i].gone).collect();
+            for &i in &back {
+                self.pts[i].gone = false;
+            }
+            self.restore(&back, sp);
+            if self.lines <= 12 {
+                crate::log!("first person comp[{}]: head back on, the camera was {:.3} to {:.3} m from the head bone", self.comp, self.seen.0, self.seen.1);
+            }
+        }
+    }
+
+    fn ours(&self) -> bool {
+        rd_chk::<usize>(self.owner + nm::SGA_BUF_CPU_PTR) == Some(self.cpu)
+            && rd_chk::<usize>(self.owner + nm::SGA_BUF_GPU_ADDR) == Some(self.gpu)
+            && self.pts.last().is_some_and(|p| nm_is_writable(self.cpu + self.ch0, (p.k as usize + 1) * 8))
+    }
+
+    /// Which part of the stream the springs rewrite (first point, end): those points go through them.
+    fn range(&self, sp: &Option<&mut SpringSim>) -> (u32, u32) {
+        sp.as_ref().filter(|s| s.owner == self.owner && s.off >= self.ch0).map_or((0, 0), |s| {
+            let a = ((s.off - self.ch0) / 8) as u32;
+            (a, a + s.out.len() as u32)
+        })
+    }
+
+    fn put(&self, sp: Option<&mut SpringSim>) {
+        if !self.ours() {
+            return;
+        }
+        let (a, b) = self.range(&sp);
+        for p in self.pts.iter().filter(|p| p.gone && !(a..b).contains(&p.k)) {
+            // SAFETY: inside our own vertex stream, checked by `ours`.
+            unsafe { core::ptr::write_unaligned((self.cpu + self.ch0 + p.k as usize * 8) as *mut u64, self.to) };
+        }
+        if let Some(s) = sp.filter(|_| b > a) {
+            s.fold = self.pts.iter().filter(|p| p.gone && (a..b).contains(&p.k)).map(|p| p.k - a).collect();
+            s.fold_to = self.to;
+            let _ = s.write();
+        }
+    }
+
+    fn restore(&self, back: &[usize], sp: Option<&mut SpringSim>) {
+        if !self.ours() {
+            return;
+        }
+        let (a, b) = self.range(&sp);
+        for p in back.iter().map(|&i| &self.pts[i]).filter(|p| !(a..b).contains(&p.k)) {
+            // SAFETY: as in `put`.
+            unsafe { core::ptr::write_unaligned((self.cpu + self.ch0 + p.k as usize * 8) as *mut u64, p.rest) };
+        }
+        if let Some(s) = sp.filter(|_| b > a) {
+            s.fold.clear();
+            let _ = s.write();
+        }
     }
 }
 
@@ -12306,6 +12596,9 @@ struct SpringSim {
     part_resets: u32,
     /// far-copy: (owner, cpu, gpu) of the far copy's vertices, same layout (0 = none).
     mirror: (usize, usize, usize),
+    /// first person: the points (of `out`) drawn at `fold_to` in the near copy.
+    fold: Vec<u32>,
+    fold_to: u64,
     /// 12-26: `verts` ready for `output` (made at its first call).
     rows: SprRows,
     /// faces: points with face shapes (stream vertex, first record, records) and the records (shape, offset in stream units).
@@ -12745,7 +13038,7 @@ impl SpringSim {
             cols,
             pairs,
             anchor_hand: anchor_names.iter().map(|x| x.to_ascii_lowercase().ends_with("_hand")).collect(),
-            part_resets: 0, mirror: (0, 0, 0), rows: SprRows::default(), face_v, face_r,
+            part_resets: 0, mirror: (0, 0, 0), fold: Vec::new(), fold_to: 0, rows: SprRows::default(), face_v, face_r,
             anchor_bone: alloc::vec![(0, 0); anchor_slot.len()],
             anchor_slot,
             anchor_id,
@@ -13301,8 +13594,17 @@ impl SpringSim {
         {
             return false;
         }
+        let folded = (!self.fold.is_empty()).then(|| {
+            let mut o = self.out.clone();
+            for &k in &self.fold {
+                if let Some(x) = o.get_mut(k as usize) {
+                    *x = self.fold_to;
+                }
+            }
+            o
+        });
         unsafe {
-            core::ptr::copy_nonoverlapping(self.out.as_ptr() as *const u8, (self.cpu + self.off) as *mut u8, len);
+            core::ptr::copy_nonoverlapping(folded.as_ref().unwrap_or(&self.out).as_ptr() as *const u8, (self.cpu + self.off) as *mut u8, len);
         }
         self.light_write(self.cpu);
         let (o, cpu, gpu) = self.mirror;

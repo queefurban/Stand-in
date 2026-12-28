@@ -1,6 +1,6 @@
 # Building this avatar mod
 
-This is the source of the file `viper_model_replacement.dll` in version 2.1.0.
+This is the source of the file `viper_model_replacement.dll` in version 2.1.1.
 
 It is a modified [Model Replacement](https://github.com/viper-mods/mod-model-replacement) 0.3.22 (from commit ffcca3582d549251e54060eb5b763c63709986f3) with the needed parts of [VIper](https://github.com/viper-community/viper) (from commit b871b44ae27c0c0a2e2ed24bb65849f8659314b4), and builds on Holo Player Skin. Changed in December 2026: own meshes for both characters at once, full detail, swinging parts with weight, cloth, fingers, face, ears and tail with mood, glow, compressed pictures, portraits, and many fixes. The main files are `holo-sdk/crates/viper/src/native_mesh.rs` and `model/src/lib.rs`.
 

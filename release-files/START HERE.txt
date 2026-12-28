@@ -1,4 +1,4 @@
-STAND-IN 2.1.0
+STAND-IN 2.1.1
 
 Play GTA VI with your own VRM avatar as Jason or Lucia.
 This is an early version. It has only run on a few PCs so far, so expect rough edges.
@@ -45,10 +45,11 @@ HAD AN EARLIER VERSION?
 
   1. Unpack this zip into a new folder. Close the game, Stand-In and VIper.
   2. Start "1 Install the avatar mod" and press Install. Your avatars and settings stay.
-  3. Start "2 Open Stand-In". Your avatars are in the list. Press Convert again, then
-     Install again, for each one you use.
+  3. Coming from 2.1.0? You're done. From an older one: start "2 Open Stand-In". Your
+     avatars are in the list. Press Convert again, then Install again, for each one you use.
 
-  New in this version: knees bend in the right place, also on digitigrade legs, and feet
+  New in 2.1.1: in first person you no longer see the inside of your avatar's head.
+  New in 2.1.0: knees bend in the right place, also on digitigrade legs, and feet
   stand on the ground. Jason's chest no longer gets narrow. A Glow section for markings
   that should glow at night. Stand-In tells you when a newer version is out.
   Still looks squeezed? If you changed body sliders in Unity, export the VRM again with
