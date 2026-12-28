@@ -1,0 +1,58 @@
+# Stand-In
+
+Play GTA VI with your own avatar as Jason or Lucia. Stand-In turns a VRM file into a character the game can use: with fingers, face, swinging ears and tails, and wings that hang. Everything runs on your own PC and nothing is uploaded.
+
+It's made for humanoid avatars of any kind, furry ones above all, the way people have them for VRChat.
+
+![Stand-In with a test doll, converted and ready to install](docs/standin.png)
+
+**[Download the newest version](../../releases/latest)** (the file called `Stand-In-….zip`), unpack it, and open **Setup guide.html**. It has every step with pictures.
+
+## What you need
+
+- GTA VI, Xbox version 1.0.2.1, already running with VODKA or vodka-rdna
+- [VIper](https://viper-mods.com), which loads the mod
+- [Blender](https://www.blender.org/download/) 4.2 or newer. It works in the background, you never have to open it
+- Your avatar as a `.vrm` file. How to get one from Unity: [stand-in/README.md](stand-in/README.md#get-your-avatar-as-a-vrm)
+- Windows 10 or 11
+
+## How it goes
+
+1. Start **1 Install the avatar mod** and press Install. Files that are there already are backed up first.
+2. Start **2 Open Stand-In** and drop your `.vrm` in.
+3. Pick **Jason** or **Lucia**, press **Convert**, then **Install**.
+4. Start the game, save, and press **F2**.
+
+Both steps have an **Undo**.
+
+## Good to know
+
+- This is an early version that has only run on a few PCs. **Copy your saves first.** A mod like this can crash the game.
+- Story mode only. Don't go online with mods.
+- The avatar needs the character's default outfit.
+- Nothing see-through is drawn on an avatar: glasses come out solid.
+- Only use avatars that are yours, or whose license allows changes.
+- No game files are in here. The two files in `stand-in/engine/skeletons` hold joint positions measured in the running game.
+
+## Something doesn't work
+
+The guide has a list of what you might see and what to do. If that doesn't help, start **3 Report a problem** right afterwards and [open an issue](../../issues/new/choose). Look through the zip before you attach it: everybody can see it.
+
+## What is in this repository
+
+| Folder | What |
+|---|---|
+| `stand-in` | The app: a small local server in Python, the window, and the converter that runs in Blender |
+| `avatar-mod` | The installer, the settings, and in `source` the source of the mod itself. `BUILD.md` says how to build it |
+| `release-files` | The files that lie on top in the download |
+| `docs` | The setup guide and its pictures |
+
+Tests: `stand-in/tests`. The first line of each file says how to start it.
+
+## Licenses
+
+Stand-In is under GPL-3.0-or-later, see `LICENSE`.
+
+The avatar mod is a modified [Model Replacement](https://github.com/viper-mods/mod-model-replacement) (LGPL-2.1-or-later) with parts of [VIper](https://github.com/viper-community/viper) (GPL-3.0-or-later), and is passed on under GPL-3.0-or-later. It also builds on Holo Player Skin. The 3D view uses [three.js](https://threejs.org) (MIT), the mod's menu the DejaVu fonts.
+
+Not made by, or connected to, Rockstar Games, Take-Two, VODKA or the VIper team. Please don't report problems with this mod to them.

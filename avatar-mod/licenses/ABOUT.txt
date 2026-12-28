@@ -1,0 +1,12 @@
+The avatar mod, version 2.0.3
+
+viper_model_replacement.dll is a modified Model Replacement for VIper.
+
+  Model Replacement   https://github.com/viper-mods/mod-model-replacement   LGPL-2.1-or-later
+  VIper               https://github.com/viper-community/viper              GPL-3.0-or-later
+  DejaVu fonts        see "DejaVu fonts.txt"
+
+The file contains parts of all of them and is passed on under GPL-3.0-or-later, without any warranty.
+You may use, change and pass it on under that license. source.zip next to this folder is the source of exactly this file, BUILD.md in it says how to build it.
+
+Not made by, or connected to, Rockstar Games, Take-Two, VODKA or the VIper team. If something is wrong with it, please don't report it to them.

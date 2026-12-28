@@ -1,0 +1,91 @@
+STAND-IN 2.0.3
+
+Play GTA VI with your own VRM avatar as Jason or Lucia.
+This is an early version. It has only run on a few PCs so far, so expect rough edges.
+
+NEW TO THIS? Open "Setup guide.html". It has every step with pictures, VIper
+included. This file is the short version.
+
+
+WHAT YOU NEED
+
+  - GTA VI, Xbox version 1.0.2.1, running with VODKA or vodka-rdna
+  - VIper (now called "VIper Mod Manager"), opened once and turned on for VODKA.
+    It loads the mod. Get it from https://viper-mods.com, not from anywhere else:
+    unpack its zip and start install.bat.
+  - Blender 4.2 or newer (free, blender.org or Steam). It only works in the background.
+  - Your avatar as a .vrm file. From Unity: see "Stand-In\README.md".
+
+Story mode only. Don't go online with mods.
+
+
+SET IT UP
+
+  1. Unpack the whole zip, for example into Documents. Not into the game folder.
+  2. Close the game and VIper.
+  3. Start "1 Install the avatar mod". It checks your PC and says what is missing.
+     Press Install. Your own files are backed up first.
+  4. Start "2 Open Stand-In". It opens in its own window. Everything stays on your PC.
+  5. Drop your .vrm in, choose Jason or Lucia, press Convert, then Install.
+  6. Start the game the way you always do. SAVE YOUR GAME.
+  7. Play as that character and press F2. The avatar goes on after a few seconds.
+     F2 again brings the original back.
+
+If Windows warns about a file: "More info", then "Run anyway".
+If your antivirus removes a file: it doesn't know this mod. Only
+allow the file if you trust where you got it.
+
+
+HAD AN EARLIER VERSION?
+
+  1. Unpack this zip into a new folder. Close the game, Stand-In and VIper.
+  2. Start "1 Install the avatar mod" and press Install. Your avatars and settings stay.
+  3. Start "2 Open Stand-In". Your avatars are in the list. Press Convert again, then
+     Install again, for each one you use.
+
+  New in this version: hips and tail keep their size when you crouch, clothes with a
+  skeleton of their own no longer squeeze the chest or arms, no dark right upper arm on
+  Lucia, and the clear layer over the eyes doesn't cover them any more.
+  Still looks squeezed? If you changed body sliders in Unity, export the VRM again with
+  "Freeze Mesh" and "Freeze Mesh Use Current Blend Shape Weight" ticked.
+
+
+GOOD TO KNOW
+
+  - The avatar needs the default outfit. Lucia gets hers by herself. If Jason stays
+    Jason, change him into his default outfit and press F2 again.
+  - F5 opens the mod's own menu. You don't need it. Don't use "Save settings" there.
+  - VIper's store also has a mod called "Model Replacement". Don't press Update on
+    it: that would replace this version.
+  - VIper also installs Kerosene, a trainer menu on F7. The avatars don't need it.
+    You can switch it off in VIper under Mod Settings.
+  - The original shows for a moment after changing clothes. That is normal.
+  - When an avatar goes on, the game stops for about half a second.
+  - The game draws nothing see-through on an avatar. Glasses get solid. The clear
+    layer over the eyes is left out for you.
+  - A new graphics error or freeze can always happen with a mod like this. Save often.
+
+
+FOUND A PROBLEM?
+
+Open an issue on the project's GitHub page. These answers help most:
+
+  - Did the installer and Stand-In say something you didn't understand?
+  - Does the avatar show up? How do face, eyes, hands, tail, ears and wings look?
+  - Phone, gun, driving, sitting, swimming: does something look broken?
+  - Is the game slower with it?
+  - Which avatar base is it, and which graphics card do you have?
+
+When something goes wrong: right afterwards, start "3 Report a problem". It puts a
+zip on your desktop with the logs of the mod, VIper, VODKA and Stand-In, your
+settings, file names and your PC's hardware. Your Windows name is taken out.
+Nothing is sent by itself. Have a look inside, then attach it to your issue:
+everybody can see what you attach there.
+
+
+TAKE IT OUT AGAIN
+
+  1. In Stand-In, press Undo next to the character's name.
+  2. Start "1 Install the avatar mod" and press Undo. Your files from before are back.
+
+Only use avatars that are yours, or whose license allows changes. Licenses: "Avatar mod\licenses".

@@ -1,0 +1,57 @@
+# Settings of the avatar mod. Stand-In changes the two lines "to" and "jason_to"; none.glb means: stays the original.
+[keys]
+menu = "F5"
+toggle = "F2"
+
+[mod]
+play_as = "lucia"
+play_as_force = false
+native_strict_split = true
+native_query_cache_ms = 10000
+native_blink = true
+native_keep_npc = true
+native_two_swaps = true
+native_hd_pin = true
+native_lod_slots = true
+jason_lod_slots = true
+native_face_head_bone = true
+enabled = false
+remember = false
+from = "lucia"
+to = "glb:none.glb"
+jason_to = "glb:none.glb"
+jason_pin = "Hips=@L_Thigh,L_Thigh=@L_Thigh,R_Thigh=@L_Thigh,L_Calf=@L_Thigh,R_Calf=@L_Thigh,L_Foot=@L_Thigh,R_Foot=@L_Thigh,Spine2=@Spine3,Spine3=@Spine3,Spine5=@Spine3,L_Clavicle=@Spine3,R_Clavicle=@Spine3,L_UpperArm=@Spine3,R_UpperArm=@Spine3,L_Forearm=@Spine3,R_Forearm=@Spine3,L_Hand=@Spine3,R_Hand=@Spine3,Neck0=@Spine3,Head=@Spine3"
+jason_face_comp = "@Spine3"
+jason_arm_comp = "@Spine3"
+rig = "humanoid"
+native_mesh = true
+debug = false
+native_multi = true
+hide_original = true
+native_head_all_body = true
+native_face_comp = "@Head"
+native_spare_slots = 0
+native_ch31 = 1
+native_avoid = 0
+native_spare_all = true
+native_flat = 3
+native_color_mask = 3
+native_shared_detail_flat = 15
+native_lower_mirror = 0
+native_lower_fill = ""
+native_sticky_link = false
+native_link_instance = false
+native_spare_face = true
+native_face_fit = true
+native_mips = true
+native_fit_arms = false
+native_private = true
+native_arm_helper = true
+native_springs = true
+native_mood_gain = 1.5
+native_glow = 3
+native_retarget_arms = false
+native_arm_comp = "@L_Forearm"
+native_pin = "Hips=7,L_Thigh=7,R_Thigh=7,L_Calf=7,R_Calf=7,L_Foot=7,R_Foot=7,Spine2=8,Spine3=8,Spine5=8,L_Clavicle=8,R_Clavicle=8,L_UpperArm=8,R_UpperArm=8,L_Forearm=8,R_Forearm=8,L_Hand=8,R_Hand=8,Neck0=8,Head=8"
+native_keep_palette = false
+native_spare_low = true

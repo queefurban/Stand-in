@@ -1,0 +1,1052 @@
+"""Reads any VRM (0.x or 1.0) without Blender: what it is made of, which bones do what, and a small
+clean GLB for the next step. Only needs numpy, so the app's server and the Blender script share it.
+
+Everything downstream refers to things by number, never by the author's names (which can repeat, be
+very long or be in any language): node 12 is bone "n0012", primitive 1 of mesh 3 is part "3.1".
+"""
+import json
+import math
+import os
+import re
+import struct
+import zlib
+
+import numpy as np
+
+DTYPES = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
+REQUIRED = ["hips", "spine", "head"] + [s + b for s in ("left", "right") for b in
+            ("UpperArm", "LowerArm", "Hand", "UpperLeg", "LowerLeg", "Foot")]
+KIND_NAMES = {0: "tail", 1: "ears", 2: "hair and cloth", 3: "whiskers", 4: "wings", 5: "jaw", 6: "eyes"}
+
+
+INFO_FORMAT = 4  # goes up when summary() says more; the window then reads stored files again
+KIND_IDS = {"tail": 0, "ears": 1, "hair": 2, "whiskers": 3, "wings": 4}
+
+# The face movements the mod knows. For each: names of shapes that do it, as they come in face-tracking sets (ARKit, Unified
+# Expressions, SRanipal), VRoid, MMD and by hand. "#" stands for the side; a name without it moves both sides and is split down the
+# middle. Compared without capitals, spaces and underscores.
+FACE = [
+    ("Blink", ["eyeblink#", "eyeclosed#", "eyesclosed#", "blink#", "eyeclose#", "wink#", "eye#blink", "fcleyeclose#"]),
+    ("Wide", ["eyewide#", "eyewiden#", "eyeupperlidraiser#", "upperlidraiser#", "eye#wide", "eyewide", "eyeswide", "fcleyesurprised", "\u3073\u3063\u304f\u308a", "\u898b\u958b\u304d"]),
+    ("Squint", ["eyesquint#", "lidtightener#", "eye#squeeze", "squint#", "eyesquint", "squint", "\u3058\u3068\u76ee"]),
+    ("BrowDown", ["browdown#", "browlowerer#", "browdown", "browsdown", "browangry", "browsangry", "fclbrwangry", "\u6012\u308a", "\u771f\u9762\u76ee"]),
+    ("BrowInUp", ["browinnerup#", "innerbrowraiser#", "browinnerup", "browsad", "browssad", "browworried", "fclbrwsorrow", "\u56f0\u308b"]),
+    ("BrowOutUp", ["browouterup#", "browoutterup#", "outerbrowraiser#", "browup#", "browouterup", "browup", "browsup", "fclbrwsurprised", "\u4e0a"]),
+    ("Smile", ["mouthsmile#", "mouthcornerpull#", "lipcornerpuller#", "smile#", "mouthsmile", "smile", "fclmthfun", "fclmthjoy", "\u53e3\u89d2\u4e0a\u3052", "\u306b\u3084\u308a"]),
+    ("Frown", ["mouthfrown#", "mouthsad#", "lipcornerdepressor#", "frown#", "mouthfrown", "mouthsad", "frown", "fclmthsorrow", "\u53e3\u89d2\u4e0b\u3052", "\u2227"]),
+    ("Stretch", ["mouthstretch#", "lipstretcher#", "mouthstretch"]),
+    ("Pucker", ["mouthpucker", "lippucker", "mouthpout", "fclmthu", "vrcvou", "\u3046"]),
+    ("Funnel", ["mouthfunnel", "lipfunnel", "lippuckeroutopen", "fclmtho", "vrcvoh", "\u304a"]),
+    ("UpperUp", ["mouthupperup#", "upperlipraiser#", "mouthupperup"]),
+    ("LowerDown", ["mouthlowerdown#", "lowerlipdepressor#", "mouthlowerdown"]),
+    ("Cheek", ["cheeksquint#", "cheekraiser#", "cheeksquint"]),
+]
+ONE_SIDED = {"Pucker", "Funnel"}  # one movement for the whole mouth
+
+
+def plain(name):
+    """A shape's name without the parts that differ from tool to tool: 'FT_Mouth_Smile_L' -> 'mouthsmilel'."""
+    s = re.sub(r"^.*\.(?=[A-Za-z_])", "", name or "") if not (name or "").lower().startswith("vrc.") else name
+    s = re.sub(r"[^0-9a-z\u2227\u3040-\u30ff\u4e00-\u9fff]", "", s.lower())
+    return s[2:] if re.match(r"(?i)ft[_ ]", name or "") else s
+
+
+class VrmError(Exception):
+    """A problem worth showing to the person as it is written."""
+
+
+def bone_name(i):
+    return f"n{i:04d}"
+
+
+def tokens(name):
+    """'J_Sec_Hair1_01' -> ['j', 'sec', 'hair', '1', '01']; 'WingRootL' -> ['wing', 'root', 'l']."""
+    s = re.sub(r"([a-z])([A-Z])", r"\1 \2", name or "")
+    return [t for t in re.split(r"[^0-9a-z\u3040-\u30ff\u4e00-\u9fff]+|(?<=[a-z])(?=\d)|(?<=\d)(?=[a-z])", s.lower()) if t]
+
+
+CLOTH = {"skirt", "bust", "breast", "breasts", "boob", "mane", "fluff", "ribbon", "scarf", "cape", "sleeve", "coat", "strand", "bang", "fringe",
+         "ahoge", "cloth", "tassel", "string", "necktie", "hood"}
+
+
+def kind_of(names, default=2):
+    """What a swinging chain is, from its label and bone names (first name that says something wins)."""
+    for nm in names:
+        t = set(tokens(nm))
+        low = (nm or "").lower()
+        if t & {"whisker", "whiskers", "hige"}:
+            return 3
+        if t & {"wing", "wings", "backwing", "hane", "tsubasa"} or "翼" in low or "羽" in low:
+            return 4
+        if t & {"hair", "kami", "bangs", "ponytail", "twintail", "pigtail", "pony", "twin"} or "髪" in low:
+            return 2
+        if t & {"tail", "tails", "shippo", "sippo"} or "尻尾" in low or "しっぽ" in low:
+            return 0
+        if t & {"ear", "ears", "mimi", "kemomimi", "nekomimi"} or "耳" in low:
+            return 1
+        if t & CLOTH:
+            return 2
+    return default
+
+
+def node_worlds(nodes):
+    parent = {c: i for i, n in enumerate(nodes) for c in n.get("children", [])}
+
+    def local(n):
+        if "matrix" in n:
+            return np.array(n["matrix"], float).reshape(4, 4).T
+        x, y, z, w = n.get("rotation", [0, 0, 0, 1])
+        r = np.array([[1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+                      [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+                      [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)]])
+        m = np.eye(4)
+        m[:3, :3] = r * np.array(n.get("scale", [1, 1, 1]), float)
+        m[:3, 3] = n.get("translation", [0, 0, 0])
+        return m
+
+    worlds = [None] * len(nodes)
+    for start in range(len(nodes)):
+        chain, x = [], start
+        while x is not None and worlds[x] is None:
+            if x in chain:
+                raise VrmError("The file's bone tree loops back on itself, so it can't be read.")
+            chain.append(x)
+            x = parent.get(x)
+        m = worlds[x] if x is not None else np.eye(4)
+        for y in reversed(chain):
+            m = m @ local(nodes[y])
+            worlds[y] = m
+    return worlds, parent
+
+
+def lies_over(front, back, reach):
+    """Share of the surface "back" that has "front" before it, looking straight out of each triangle."""
+    n = np.cross(back[:, 1] - back[:, 0], back[:, 2] - back[:, 0])
+    ln = np.linalg.norm(n, axis=1)
+    use = np.nonzero(ln > 1e-14)[0]
+    if not len(use):
+        return 0.0
+    use = use[np.linspace(0, len(use) - 1, min(len(use), 400)).astype(int)]
+    o, d, area = back[use].mean(1), n[use] / ln[use, None], ln[use]
+    a, e1, e2 = front[:, 0], front[:, 1] - front[:, 0], front[:, 2] - front[:, 0]
+    hit = np.zeros(len(use), bool)
+    for i in range(len(use)):
+        h = np.cross(d[i], e2)
+        det = (e1 * h).sum(1)
+        ok = np.abs(det) > 1e-16
+        f = 1 / np.where(ok, det, 1)
+        s = o[i] - a
+        u = f * (s * h).sum(1)
+        q = np.cross(s, e1)
+        v, t = f * (q @ d[i]), f * (e2 * q).sum(1)
+        hit[i] = (ok & (u >= 0) & (v >= 0) & (u + v <= 1) & (t > 1e-6) & (t < reach)).any()
+    return float(area[hit].sum() / area.sum())
+
+
+def png_alpha(b):
+    """The see-through channel of an 8-bit PNG (rows x columns), or None when it has none or is of another kind."""
+    w, h, depth, kind, _c, _f, lace = struct.unpack(">IIBBBBB", b[16:29])
+    if depth != 8 or kind not in (4, 6) or lace:
+        return None
+    o, data = 8, []
+    while o < len(b):
+        n, tag = struct.unpack(">I4s", b[o:o + 8])
+        if tag == b"IDAT":
+            data.append(b[o + 8:o + 8 + n])
+        o += 12 + n
+    ch = 2 if kind == 4 else 4
+    raw = np.frombuffer(zlib.decompress(b"".join(data)), np.uint8).reshape(h, 1 + w * ch)
+    how, a = raw[:, 0], raw[:, ch::ch]
+    if not a.any() and (how <= 4).all():
+        return np.zeros((h, w), np.uint8)
+    out, up = np.zeros((h, w), np.uint8), np.zeros(w, np.uint8)
+    for y in range(h):  # every filter works on one channel at a time, so the other three aren't needed
+        r, k = a[y], how[y]
+        if k == 1:
+            r = np.cumsum(r, dtype=np.uint8)
+        elif k == 2:
+            r = r + up
+        elif k >= 3:
+            v, left, corner, u = r.tolist(), 0, 0, up.tolist()
+            for x in range(w):
+                c = u[x]
+                if k == 3:
+                    left = v[x] + (left + c >> 1) & 255
+                else:
+                    g = left + c - corner
+                    da, db, dc = abs(g - left), abs(g - c), abs(g - corner)
+                    left = v[x] + (left if da <= db and da <= dc else c if db <= dc else corner) & 255
+                    corner = c
+                v[x] = left
+            r = np.array(v, np.uint8)
+        out[y] = up = r
+    return out
+
+
+class Vrm:
+    def __init__(self, path):
+        self.path = path
+        size = os.path.getsize(path)
+        with open(path, "rb") as f:
+            head = f.read(20)
+            if len(head) < 20 or head[:4] != b"glTF":
+                raise VrmError("This isn't a VRM file. VRM files are binary glTF; this one starts differently.")
+            _magic, ver, _total, jl, jt = struct.unpack("<4sIII4s", head)
+            if ver != 2 or jt != b"JSON" or 20 + jl > size:
+                raise VrmError("This VRM file is damaged or incomplete. Try exporting it again.")
+            try:
+                self.js = json.loads(f.read(jl))
+            except ValueError:
+                raise VrmError("This VRM file is damaged or incomplete. Try exporting it again.")
+            bh = f.read(8)
+        bl = struct.unpack("<I", bh[:4])[0] if len(bh) == 8 else 0
+        if not bl or 28 + jl + bl > size + 3:
+            raise VrmError("This VRM file is cut short: its mesh data is missing. Try exporting it again.")
+        # read whole, not mapped: Windows won't move or delete a file that is mapped
+        self.bin = np.fromfile(path, np.uint8, min(bl, size - 28 - jl), offset=28 + jl)
+        self.notes = []
+        js = self.js
+        ext = js.get("extensions", {})
+        self.v1 = ext.get("VRMC_vrm")
+        self.v0 = None if self.v1 else ext.get("VRM")
+        if not self.v1 and not self.v0:
+            raise VrmError("This file has a model but no VRM character data, so the app can't tell which bone is which. "
+                           "Export it as VRM from Unity, VRoid Studio or Blender's VRM add-on.")
+        self.version = "1.0" if self.v1 else "0.x"
+        for e in ("EXT_meshopt_compression", "KHR_draco_mesh_compression"):
+            if e in js.get("extensionsRequired", []):
+                raise VrmError(f"This VRM is compressed ({e}), which the app can't unpack yet. Export it without mesh compression.")
+        self.names = [n.get("name", "") for n in js["nodes"]]
+        if self.v0:  # 0.x models face the other way: one turned node above everything makes them equal
+            sc = js["scenes"][js.get("scene", 0)]
+            js["nodes"].append({"name": "vrm0_turn", "rotation": [0, 1, 0, 0], "children": list(sc["nodes"])})
+            self.names.append("vrm0_turn")
+            sc["nodes"] = [len(js["nodes"]) - 1]
+        self.nodes = js["nodes"]
+        self.worlds, self.parent = node_worlds(self.nodes)
+        self.kids = [list(n.get("children", [])) for n in self.nodes]
+        self.human = self._human()
+        self._parts()
+        self._weights()
+        self.springs, self.colliders = self._springs()
+        self.blink = self._binds(("blink",), ("blinkLeft", "blinkRight"), ("blink_l", "blink_r"), [
+            "fce_blink_both", "blink", "blink_both", "vrc.blink", "eyes_closed", "eyeclose", "eyesclosed", "まばたき",
+            "fcl_eye_close", "fcl_all_close"], ("eyeblinkleft", "eyeblinkright"))
+        self.aa = self._binds(("aa", "a"), (), (), ["vrc.v_aa", "v_aa", "fcl_mth_a", "あ", "jawopen", "mouthopen", "mouth_open", "aa"], ())
+        self.face = self._face()
+
+    # ---------------------------------------------------------------- basics
+    def accessor(self, i):
+        a = self.js["accessors"][i]
+        dt, n = np.dtype(DTYPES[a["componentType"]]), WIDTH[a["type"]]
+
+        def view(vi, off, count, dt, n):
+            v = self.js["bufferViews"][vi]
+            o = v.get("byteOffset", 0) + off
+            st = v.get("byteStride", 0) or dt.itemsize * n
+            raw = np.asarray(self.bin[o:o + (count - 1) * st + dt.itemsize * n])
+            if st == dt.itemsize * n:
+                return raw.view(dt).reshape(count, n)
+            return np.lib.stride_tricks.as_strided(raw, (count, dt.itemsize * n), (st, 1)).copy().view(dt).reshape(count, n)
+
+        c = a["count"]
+        out = view(a["bufferView"], a.get("byteOffset", 0), c, dt, n) if "bufferView" in a else np.zeros((c, n), dt)
+        sp = a.get("sparse")
+        if sp:
+            out = np.array(out)
+            ix = view(sp["indices"]["bufferView"], sp["indices"].get("byteOffset", 0), sp["count"],
+                      np.dtype(DTYPES[sp["indices"]["componentType"]]), 1).ravel()
+            out[ix] = view(sp["values"]["bufferView"], sp["values"].get("byteOffset", 0), sp["count"], dt, n)
+        if a.get("normalized") and dt != np.float32:
+            out = np.maximum(out.astype(np.float32) / np.iinfo(dt).max, -1.0)
+        return out
+
+    def pos(self, node):
+        """A node's place in glTF space (Y up)."""
+        return self.worlds[node][:3, 3]
+
+    def subtree(self, node):
+        out, st = [], [node]
+        while st:
+            x = st.pop()
+            out.append(x)
+            st.extend(self.kids[x])
+        return out
+
+    def ancestors(self, node):
+        x = self.parent.get(node)
+        while x is not None:
+            yield x
+            x = self.parent.get(x)
+
+    def _human(self):
+        out = {}
+        if self.v1:
+            for k, v in self.v1.get("humanoid", {}).get("humanBones", {}).items():
+                out[k] = v.get("node")
+        else:
+            for b in self.v0.get("humanoid", {}).get("humanBones", []):
+                k = b["bone"]
+                m = re.fullmatch(r"(left|right)Thumb(Proximal|Intermediate)", k)
+                if m:  # 0.x counts the thumb's joints one further out than 1.0
+                    k = m.group(1) + "Thumb" + {"Proximal": "Metacarpal", "Intermediate": "Proximal"}[m.group(2)]
+                out[k] = b.get("node")
+        out = {k: v for k, v in out.items() if isinstance(v, int) and 0 <= v < len(self.nodes)}
+        gone = [k for k in REQUIRED if k not in out]
+        if gone:
+            raise VrmError("The VRM doesn't say which bones are: " + ", ".join(gone) + ". Set up the humanoid bones and export again.")
+        return out
+
+    # ---------------------------------------------------------------- parts and materials
+    def _parts(self):
+        js = self.js
+        live = set()
+        for r in js["scenes"][js.get("scene", 0)]["nodes"]:
+            live.update(self.subtree(r))
+        self.mesh_nodes = {}
+        for i, n in enumerate(self.nodes):
+            if "mesh" in n and i in live:
+                self.mesh_nodes.setdefault(n["mesh"], []).append(i)
+        self.parts = []
+        for mi, users in sorted(self.mesh_nodes.items()):
+            for pi, p in enumerate(js["meshes"][mi]["primitives"]):
+                if p.get("mode", 4) not in (4, 5, 6) or "POSITION" not in p["attributes"]:
+                    continue
+                nv = js["accessors"][p["attributes"]["POSITION"]]["count"]
+                ni = js["accessors"][p["indices"]]["count"] if "indices" in p else nv
+                mat = p.get("material")
+                self.parts.append(dict(
+                    id=f"{mi}.{pi}", mesh=mi, prim=pi, material=mat,
+                    name=self.names[users[0]] or js["meshes"][mi].get("name") or f"Mesh {mi}",
+                    material_name=(js["materials"][mat].get("name") if mat is not None else "") or "",
+                    tris=(ni // 3 if p.get("mode", 4) == 4 else max(0, ni - 2)) * len(users),
+                    skinned="skin" in self.nodes[users[0]] and "JOINTS_0" in p["attributes"]))
+        if not self.parts:
+            raise VrmError("There is no visible mesh in this VRM.")
+
+    def texture(self, info):
+        if not info or "index" not in info:
+            return None
+        t = self.js["textures"][info["index"]]
+        src = t.get("source")
+        for e in ("EXT_texture_webp",):
+            src = t.get("extensions", {}).get(e, {}).get("source", src)
+        if src is None:
+            self.notes.append("A texture is stored in a format the app can't open (KTX2); that part gets a plain colour.")
+            return None
+        smp = self.js.get("samplers", [{}])[t["sampler"]] if "sampler" in t else {}
+        tr = info.get("extensions", {}).get("KHR_texture_transform", {})
+        return dict(image=src, uv=tr.get("texCoord", info.get("texCoord", 0)), offset=tr.get("offset", [0, 0]), scale=tr.get("scale", [1, 1]),
+                    rotation=tr.get("rotation", 0.0), wrap=[smp.get("wrapS", 10497), smp.get("wrapT", 10497)])
+
+    def material(self, i):
+        blank = dict(name="", base=None, factor=[1, 1, 1, 1], alpha="OPAQUE", cutoff=0.5, normal=None, normal_scale=1.0,
+                     glow=None, glow_factor=[0, 0, 0])
+        if i is None:
+            return blank
+        m = self.js["materials"][i]
+        pbr = m.get("pbrMetallicRoughness", {})
+        g = m.get("emissiveFactor", [0, 0, 0])
+        k = m.get("extensions", {}).get("KHR_materials_emissive_strength", {}).get("emissiveStrength", 1.0)
+        out = dict(blank, name=m.get("name", ""), base=self.texture(pbr.get("baseColorTexture")), factor=(list(pbr.get("baseColorFactor", [])) + [1, 1, 1, 1][len(pbr.get("baseColorFactor", [])):])[:4],
+                   alpha=m.get("alphaMode", "OPAQUE"), cutoff=m.get("alphaCutoff", 0.5), normal=self.texture(m.get("normalTexture")),
+                   normal_scale=(m.get("normalTexture") or {}).get("scale", 1.0), glow=self.texture(m.get("emissiveTexture")), glow_factor=[c * k for c in g])
+        props = (self.v0 or {}).get("materialProperties") or []
+        if i < len(props):  # 0.x keeps the MToon originals here; the plain glTF fields can be left empty
+            tp, vp = props[i].get("textureProperties", {}), props[i].get("vectorProperties", {})
+            if out["base"] is None and isinstance(tp.get("_MainTex"), int):
+                out["base"] = self.texture({"index": tp["_MainTex"]})
+            if out["normal"] is None and isinstance(tp.get("_BumpMap"), int):
+                out["normal"] = self.texture({"index": tp["_BumpMap"]})
+            if out["glow"] is None and isinstance(tp.get("_EmissionMap"), int):
+                out["glow"] = self.texture({"index": tp["_EmissionMap"]})
+                out["glow_factor"] = (vp.get("_EmissionColor") or [0, 0, 0])[:3]
+        return out
+
+    def image_bytes(self, i):
+        im = self.js["images"][i]
+        if "bufferView" not in im:
+            raise VrmError("This VRM points at texture files outside itself. Export it with the textures included.")
+        v = self.js["bufferViews"][im["bufferView"]]
+        o = v.get("byteOffset", 0)
+        b = bytes(self.bin[o:o + v["byteLength"]])
+        ext = "png" if b[:4] == b"\x89PNG" else "jpg" if b[:2] == b"\xff\xd8" else "webp" if b[8:12] == b"WEBP" else "bin"
+        return b, ext
+
+    def thumbnail(self):
+        try:
+            if self.v1:
+                i = self.v1.get("meta", {}).get("thumbnailImage")
+            else:
+                t = self.v0.get("meta", {}).get("texture")
+                i = self.js["textures"][t].get("source") if isinstance(t, int) and t >= 0 else None
+            return self.image_bytes(i) if isinstance(i, int) else None
+        except (VrmError, KeyError, IndexError):
+            return None
+
+    # ---------------------------------------------------------------- which bones move what
+    def _weights(self):
+        n = len(self.nodes)
+        self.part_weight = {}
+        for p in self.parts:
+            w = np.zeros(n)
+            prim = self.js["meshes"][p["mesh"]]["primitives"][p["prim"]]
+            at = prim["attributes"]
+            for u in self.mesh_nodes[p["mesh"]]:
+                if "skin" not in self.nodes[u]:
+                    continue
+                joints = np.array(self.js["skins"][self.nodes[u]["skin"]]["joints"])
+                for s in range(4):
+                    if f"JOINTS_{s}" in at and f"WEIGHTS_{s}" in at:
+                        j = self.accessor(at[f"JOINTS_{s}"]).astype(np.int64).ravel()
+                        g = self.accessor(at[f"WEIGHTS_{s}"]).astype(np.float64).ravel()
+                        np.add.at(w, joints[np.minimum(j, len(joints) - 1)], g)
+            self.part_weight[p["id"]] = w
+        self.own = sum(self.part_weight.values())
+        self.total = np.zeros(n)
+        for i in range(n):
+            if self.own[i] > 0:
+                self.total[i] += self.own[i]
+                for a in self.ancestors(i):
+                    self.total[a] += self.own[i]
+
+    def legs(self, side):
+        """The three bones that really move this leg. Usually the humanoid ones; avatars with animal legs
+        often list hidden human legs there while the mesh hangs on another chain."""
+        hu = [self.human[side + b] for b in ("UpperLeg", "LowerLeg", "Foot")]
+        sx = 1.0 if side == "left" else -1.0
+        humanoid = set(self.subtree(self.human["leftUpperLeg"])) | set(self.subtree(self.human["rightUpperLeg"]))
+        upper = set(self.subtree(self.human["spine"]))
+        reach = 0.15 * max(0.3, float(self.pos(self.human["hips"])[1] - self.pos(hu[2])[1]))
+        best = None
+        for c in self.subtree(self.human["hips"])[1:]:
+            if c in humanoid or c in upper or self.total[c] <= 0 or self.pos(c)[0] * sx <= 0:
+                continue
+            if np.linalg.norm(self.pos(c) - self.pos(hu[0])) > reach:
+                continue
+            ch = [c]
+            ks = [k for k in self.kids[c] if self.total[k] > 0 and self.pos(k)[1] < self.pos(c)[1]]
+            if ks:
+                ch.append(max(ks, key=lambda k: self.total[k]))
+                # Animal legs have a hock between knee and ankle: the ankle is the bone at the real foot
+                # (the first one there; a toe bone can share its place).
+                low = [k for k in self.subtree(ch[1])[1:] if self.total[k] > 0]
+                if low:
+                    d = {k: float(np.linalg.norm(self.pos(k) - self.pos(hu[2]))) for k in low}
+                    near = [k for k in low if d[k] < min(d.values()) + 0.02]
+                    ch.append(min(near, key=lambda k: len(list(self.ancestors(k)))))
+            if len(ch) == 3 and self.own[ch[0]] > 0 and (best is None or self.total[c] > self.total[best[0]]):
+                best = ch
+        if best and self.total[hu[0]] < 0.25 * self.total[best[0]]:
+            return best, "separate leg bones"
+        return hu, "standard"
+
+    def eyes(self):
+        out = [self.human[k] for k in ("leftEye", "rightEye") if k in self.human]
+        return [i for i in out if self.own[i] > 0 or self.total[i] > 0]
+
+    def jaw(self):
+        c = [self.human["jaw"]] if "jaw" in self.human else []
+        head = set(self.subtree(self.human["head"]))
+        c += [i for i in sorted(head) if "jaw" in tokens(self.names[i])]
+        c = [i for i in c if self.total[i] > 0]
+        return c[0] if c else None
+
+    # ---------------------------------------------------------------- springs, in one form for both versions
+    def _springs(self):
+        chains, cols = [], []
+        if self.v1:
+            sb = self.js.get("extensions", {}).get("VRMC_springBone") or {}
+            for c in sb.get("colliders", []):
+                shp = c.get("shape", {})
+                s = shp.get("sphere") or shp.get("capsule")
+                cols.append(None if not s else dict(node=c["node"], capsule="capsule" in shp, a=s.get("offset", [0, 0, 0]),
+                                                    b=s.get("tail", s.get("offset", [0, 0, 0])), r=float(s.get("radius", 0))))
+            groups = [g.get("colliders", []) for g in sb.get("colliderGroups", [])]
+            for sp in sb.get("springs", []):
+                js = sp.get("joints", [])
+                label = sp.get("name", "").split("]")[-1].strip()
+                chains.append(dict(label=label, center=sp.get("center"), colliders=[c for g in sp.get("colliderGroups") or [] if g < len(groups) for c in groups[g]],
+                                   joints=[dict(node=a["node"], tail=b["node"], stiff=float(a.get("stiffness", 1)), drag=float(a.get("dragForce", 0.5)),
+                                                gpow=float(a.get("gravityPower", 0)), gdir=a.get("gravityDir", [0, -1, 0]), hit=float(a.get("hitRadius", 0)),
+                                                limit=self._limit(a)) for a, b in zip(js, js[1:])]))
+        else:
+            sa = self.v0.get("secondaryAnimation") or {}
+            groups = []
+            for g in sa.get("colliderGroups", []):
+                ids = []
+                for c in g.get("colliders", []):
+                    o = c.get("offset", {})
+                    off = [o.get("x", 0), o.get("y", 0), -o.get("z", 0)]  # 0.x stores this one in Unity's handedness
+                    ids.append(len(cols))
+                    cols.append(dict(node=g["node"], capsule=False, a=off, b=off, r=float(c.get("radius", 0))))
+                groups.append(ids)
+            for g in sa.get("boneGroups", []):
+                gd = g.get("gravityDir", {})
+                base = dict(stiff=float(g.get("stiffiness", 1)), drag=float(g.get("dragForce", 0.4)), gpow=float(g.get("gravityPower", 0)),
+                            gdir=[gd.get("x", 0), gd.get("y", -1), gd.get("z", 0)], hit=float(g.get("hitRadius", 0.02)), limit=0.0)
+                ctr = g.get("center", -1)
+                for root in g.get("bones", []):
+                    todo = [root]
+                    while todo:
+                        x, js = todo.pop(), []
+                        while True:
+                            ks = self.kids[x]
+                            js.append(dict(base, node=x, tail=ks[0] if ks else None))
+                            if not ks:
+                                break
+                            todo += ks[1:]
+                            x = ks[0]
+                        chains.append(dict(label=g.get("comment", ""), center=ctr if ctr >= 0 else None,
+                                           colliders=[c for k in g.get("colliderGroups", []) if k < len(groups) for c in groups[k]], joints=js))
+        for c in chains:
+            if c["joints"]:
+                r = c["joints"][0]["node"]
+                c["kind"] = kind_of([c["label"], self.names[r]] + [self.names[a] for a in list(self.ancestors(r))[:2]])
+        return [c for c in chains if c["joints"]], cols
+
+    AUTO = {0: (1.3, 0.75, 0.05), 1: (1.8, 0.8, 0.045), 2: (0.6, 0.65, 0.03), 3: (1.15, 0.9, 0.02), 4: (1.5, 0.6, 0.03)}  # stiffness, drag, radius
+
+    def _still(self):
+        """Bones that never get a swing of their own: the body, the feet, the eyes and the jaw."""
+        human = set(self.human.values())
+        feet = set().union(*(self.subtree(self.legs(s)[0][2]) for s in ("left", "right")))
+        legs = {i for s in ("left", "right") for i in self.legs(s)[0]}
+        return human | legs | feet | set(self.eyes()) | ({self.jaw()} if self.jaw() is not None else set())
+
+    def _grow(self, root, kind, have, still, how):
+        """Chains from this bone outwards, one per branch, with typical settings."""
+        todo, n = [root], 0
+        while todo:
+            x, js = todo.pop(), []
+            while x not in still and x not in have:
+                have.add(x)
+                ks = sorted((q for q in self.kids[x] if q not in still), key=lambda q: -self.total[q])
+                st, dr, hit = self.AUTO[kind]
+                js.append(dict(node=x, tail=ks[0] if ks else None, stiff=st, drag=dr, gpow=0.0, gdir=[0, -1, 0], hit=hit, limit=0.45 if kind == 4 else 1.1))
+                if not ks or self.total[ks[0]] <= 0:
+                    break
+                todo += [q for q in ks[1:] if self.total[q] > 0]
+                x = ks[0]
+            if js:
+                self.springs.append(dict(label="", center=None, colliders=[], joints=js, kind=kind, how=how))
+                n += 1
+        return n
+
+    def add_auto_springs(self):
+        """Swing for tails, ears, hair, cloth and wings that have bones but no settings in the file. The numbers are
+        typical of avatars that do have them."""
+        have = {j["node"] for c in self.springs for j in c["joints"]}
+        kinds, still, n = {c["kind"] for c in self.springs}, self._still(), 0
+        for i in self.subtree(self.human["hips"])[1:]:
+            if i in still or i in have or self.own[i] <= 0:
+                continue
+            k = kind_of([self.names[i]], None)
+            if k is not None and k not in kinds and self.parent[i] not in have:
+                n += self._grow(i, k, have, still, "auto")
+        return n
+
+    def loose(self):
+        """Bones that move something but have no swing and no name that says what they are: (first bone, how far they reach)."""
+        have, still, out = {j["node"] for c in self.springs for j in c["joints"]}, self._still(), []
+        for i in self.subtree(self.human["hips"])[1:]:
+            if i in still or i in have or self.total[i] <= 0 or not (self.parent[i] in still or self.parent[i] == self.human["hips"]):
+                continue
+            sub = [x for x in self.subtree(i) if self.total[x] > 0]
+            if any(x in still for x in sub):  # a helper in the middle of the body
+                continue
+            far = max(float(np.linalg.norm(self.pos(x) - self.pos(i))) for x in sub)
+            if far > 0.03 or self.own[i] > 0:
+                out.append((i, far))
+        return out
+
+    def set_chains(self, want):
+        """The person's own say on single chains: {first bone: {"as": what it is or "still", "soft": how soft}}."""
+        roots = {c["joints"][0]["node"]: c for c in self.springs}
+        for k, w in want.items():
+            i, kind = int(k), KIND_IDS.get(w.get("as"))
+            c = roots.get(i)
+            if c is not None:
+                if w.get("as") == "still":
+                    self.springs = [x for x in self.springs if x is not c]
+                elif kind is not None:
+                    c["kind"] = kind
+            elif kind is not None and 0 <= i < len(self.nodes):
+                before = len(self.springs)
+                self._grow(i, kind, {j["node"] for x in self.springs for j in x["joints"]}, self._still(), "own")
+                for x in self.springs[before:]:
+                    x["root"] = i
+        for c in self.springs:
+            w = want.get(str(c.get("root", c["joints"][0]["node"])), {})
+            c["soft"] = float(w.get("soft", 1.0))
+
+    def hand_wings(self):
+        """True when wing chains hang under a hand."""
+        hands = {self.human[s + "Hand"] for s in ("left", "right")}
+        return any(c["kind"] == 4 and (c["joints"][0]["node"] in hands or hands & set(self.ancestors(c["joints"][0]["node"]))) for c in self.springs)
+
+    def chain_list(self):
+        """What the window shows under "Tail, ears, hair and wings". Works on what add_auto_springs leaves."""
+        out = []
+        for c in self.springs:
+            js = [j["node"] for j in c["joints"]]
+            if not any(self.total[i] > 0 for i in js):
+                continue
+            ends = [self.pos(i) for i in js] + [self.pos(j["tail"]) for j in c["joints"][-1:] if j["tail"] is not None]
+            out.append(dict(id=str(js[0]), name=self.names[js[0]] or c["label"] or f"Bone {js[0]}", kind=c["kind"], joints=len(js), how=c.get("how", "file"),
+                            size=round(float(sum(np.linalg.norm(b - a) for a, b in zip(ends, ends[1:]))), 3), bones=[i for i in self.subtree(js[0]) if self.own[i] > 0]))
+        for i, far in self.loose():
+            out.append(dict(id=str(i), name=self.names[i] or f"Bone {i}", kind=None, joints=0, how="none", size=round(far, 3), bones=[x for x in self.subtree(i) if self.own[x] > 0]))
+        return out
+
+    def borrow_springs(self, other):
+        """Swing settings from another copy of the same avatar (same bone names in the same places)."""
+        ref = {nm: i for i, nm in enumerate(self.names) if nm}
+        size = max(0.3, float(self.pos(self.human["head"])[1]))
+
+        def here(i):
+            j = ref.get(other.names[i]) if i is not None else None
+            return j if j is not None and np.linalg.norm(self.pos(j) - other.pos(i)) < 0.002 * size else None
+
+        got = []
+        cmap = {}
+        for ci, c in enumerate(other.colliders):
+            if c and here(c["node"]) is not None:
+                cmap[ci] = len(self.colliders)
+                self.colliders.append(dict(c, node=here(c["node"])))
+        for c in other.springs:
+            js = [dict(j, node=here(j["node"]), tail=here(j["tail"]), tail_at=None if j["tail"] is None else other.pos(j["tail"]))
+                  for j in c["joints"] if here(j["node"]) is not None]
+            if js:
+                got.append(dict(c, joints=js, center=here(c["center"]) if c["center"] is not None else None, lost_center=c["center"] is not None and here(c["center"]) is None,
+                                colliders=[cmap[x] for x in c["colliders"] if x in cmap]))
+        if got:
+            self.springs = got
+        return len(got)
+
+    @staticmethod
+    def _limit(jt):
+        """Largest swing of a joint in radians (0 = none given), from VRMC_springBone_limit."""
+        lim = ((jt.get("extensions") or {}).get("VRMC_springBone_limit") or {}).get("limit") or {}
+        for kind, v in lim.items():
+            if kind in ("cone", "hinge"):
+                return min(max(float(v.get("angle", 0)), 0.0), math.pi)
+            if kind == "spherical":
+                return min(max(float(v.get("pitch", 0)), float(v.get("yaw", 0)), 0.0), math.pi)
+        return 0.0
+
+    # ---------------------------------------------------------------- face shapes
+    def target_names(self, mi):
+        m = self.js["meshes"][mi]
+        t = m.get("extras", {}).get("targetNames") if isinstance(m.get("extras"), dict) else None
+        if not t:
+            for p in m["primitives"]:
+                if isinstance(p.get("extras"), dict) and p["extras"].get("targetNames"):
+                    t = p["extras"]["targetNames"]
+                    break
+        return [str(x) for x in t or []]
+
+    def _binds(self, one, pair1, pair0, by_name, name_pair):
+        """[(mesh, target, weight)] of an expression; when the file's list is empty, by the shape's name."""
+        out = []
+        if self.v1:
+            ex = self.v1.get("expressions", {})
+            ex = {**ex.get("custom", {}), **ex.get("preset", {})}
+            for k in [x for x in one if x in ex][:1] or pair1:
+                for b in ex.get(k, {}).get("morphTargetBinds", []):
+                    if "mesh" in self.nodes[b["node"]]:
+                        out.append((self.nodes[b["node"]]["mesh"], b["index"], float(b.get("weight", 1))))
+            if not out:
+                for k in pair1:
+                    for b in ex.get(k, {}).get("morphTargetBinds", []):
+                        if "mesh" in self.nodes[b["node"]]:
+                            out.append((self.nodes[b["node"]]["mesh"], b["index"], float(b.get("weight", 1))))
+        else:
+            gs = (self.v0.get("blendShapeMaster") or {}).get("blendShapeGroups", [])
+            for names in (one, pair0):
+                for g in gs:
+                    if str(g.get("presetName", "")).lower() in names and not (names is one and out):
+                        out += [(b["mesh"], b["index"], float(b.get("weight", 100)) / 100) for b in g.get("binds", [])]
+                if out:
+                    break
+        out = [(m, t, w) for m, t, w in out if m in self.mesh_nodes and t < len(self.js["meshes"][m]["primitives"][0].get("targets", []))]
+        if out:
+            return out
+        for mi in self.mesh_nodes:
+            low = [t.lower() for t in self.target_names(mi)]
+            hit = next((low.index(n) for n in by_name if n in low), None)
+            if hit is not None:
+                out.append((mi, hit, 1.0))
+            elif name_pair and all(n in low for n in name_pair):
+                out += [(mi, low.index(n), 1.0) for n in name_pair]
+        return out
+
+    def _face(self):
+        """[(movement, [(mesh, target, weight)], half)]: half is '<' or '>' when only the character's left or right half of a
+        two-sided shape counts, else ''."""
+        have = {mi: {} for mi in self.mesh_nodes}
+        for mi in self.mesh_nodes:
+            if self.js["meshes"][mi]["primitives"][0].get("targets"):
+                n = len(self.js["meshes"][mi]["primitives"][0]["targets"])
+                for i, t in enumerate(self.target_names(mi)[:n]):
+                    have[mi].setdefault(plain(t), i)
+        presets = {"Pucker": ("ou", "u"), "Funnel": ("oh", "o")}
+
+        def look(names):
+            """The first name that some mesh has, on every mesh that has it."""
+            for nm in names:
+                b = [(mi, h[nm], 1.0) for mi, h in have.items() if nm in h]
+                if b:
+                    return b
+            return []
+
+        out = []
+        for mv, names in FACE:
+            if mv in ONE_SIDED:
+                b = look(names) or self._binds(presets[mv], (), (), [], ())
+                if b:
+                    out.append((mv, b, ""))
+                continue
+            sides = {s: look([n.replace("#", w) for n in names if "#" in n for w in ws]) for s, ws in (("L", ("left", "l")), ("R", ("right", "r")))}
+            if not (sides["L"] and sides["R"]):
+                both = self.blink if mv == "Blink" else look([n for n in names if "#" not in n])
+                if not both:
+                    continue
+                out += [(mv + "L", both, "<"), (mv + "R", both, ">")]
+            else:
+                out += [(mv + s, sides[s], "") for s in "LR"]
+        return out
+
+    def default_shapes(self):
+        """{mesh: {target: weight}} the avatar is saved with (body sliders left on)."""
+        out = {}
+        for mi, users in self.mesh_nodes.items():
+            w = self.nodes[users[0]].get("weights") or self.js["meshes"][mi].get("weights") or []
+            d = {i: float(x) for i, x in enumerate(w) if abs(x) > 1e-4}
+            if d:
+                out[mi] = d
+        return out
+
+    # ---------------------------------------------------------------- loose pieces inside a part
+    def pieces(self, pid):
+        """(triangles x 3 vertex numbers, a piece label per triangle). A piece is what hangs together."""
+        mi, pi = (int(x) for x in pid.split("."))
+        p = self.js["meshes"][mi]["primitives"][pi]
+        pos = self.accessor(p["attributes"]["POSITION"])
+        idx = self.accessor(p["indices"]).ravel().astype(np.int64) if "indices" in p else np.arange(len(pos))
+        tri = idx[:len(idx) // 3 * 3].reshape(-1, 3)
+        _, w = np.unique(np.round(pos * 1e5).astype(np.int64), axis=0, return_inverse=True)
+        t = w.reshape(-1)[tri]
+        lab = np.arange(t.max() + 1)
+        while True:
+            m = np.minimum(np.minimum(lab[t[:, 0]], lab[t[:, 1]]), lab[t[:, 2]])
+            q = lab.copy()
+            for k in range(3):
+                np.minimum.at(q, t[:, k], m)
+            q = q[q]
+            if (q == lab).all():
+                return tri, lab[t[:, 0]]
+            lab = q
+
+    def piece_at(self, pid, triangle):
+        """Numbers of the triangles that hang together with this one."""
+        tri, lab = self.pieces(pid)
+        if not 0 <= triangle < len(tri):
+            return []
+        return np.nonzero(lab == lab[triangle])[0].tolist()
+
+    # ---------------------------------------------------------------- clear layers over the eyes
+    def eye_pieces(self):
+        """Loose pieces that turn with an eye: (eye, part, a triangle of it, its corners in the world as triangles x 3 x 3,
+        its vertex numbers). Without eye bones: small pieces on the head that are called eye or are see-through."""
+        out, body, eyes = [], set(self.human.values()), self.eyes()
+        for e in eyes or [self.human["head"]]:
+            # some rigs have a second eye bone in the same place that shares the weight
+            both = [e] + [i for i in range(len(self.nodes)) if i not in body and self.own[i] > 0 and np.linalg.norm(self.pos(i) - self.pos(e)) < 2e-3]
+            for p in self.parts:
+                if self.part_weight[p["id"]][both].sum() <= 0:
+                    continue
+                if not eyes:
+                    m = self.material(p["material"])
+                    if not re.search(r"(?i)eye(?!brow|lash|lid|liner)|iris|pupil|cornea|sclera", f"{m['name']} {p['name']}") and m["factor"][3] >= 0.9:
+                        continue
+                prim = self.js["meshes"][p["mesh"]]["primitives"][p["prim"]]
+                at = prim["attributes"]
+                u = next(u for u in self.mesh_nodes[p["mesh"]] if "skin" in self.nodes[u])
+                sk = self.js["skins"][self.nodes[u]["skin"]]
+                on = [sk["joints"].index(i) for i in both if i in sk["joints"]]
+                if not on or "inverseBindMatrices" not in sk or prim.get("mode", 4) != 4:
+                    continue
+                pos = self.accessor(at["POSITION"]).astype(np.float64)
+                w = np.zeros(len(pos))
+                for s in range(4):
+                    if f"JOINTS_{s}" in at and f"WEIGHTS_{s}" in at:
+                        w += (self.accessor(at[f"WEIGHTS_{s}"]).astype(np.float64) * np.isin(self.accessor(at[f"JOINTS_{s}"]), on)).sum(1)
+                m = self.worlds[sk["joints"][on[0]]] @ self.accessor(sk["inverseBindMatrices"]).astype(np.float64).reshape(-1, 4, 4)[on[0]].T
+                xyz = pos @ m[:3, :3].T + m[:3, 3]
+                tri, lab = self.pieces(p["id"])
+                share = np.bincount(lab, w[tri].mean(1)) / np.maximum(np.bincount(lab), 1)
+                for k in np.nonzero(share > 0.6)[0]:
+                    own = tri[lab == k]
+                    at3 = xyz[own]
+                    if eyes or np.ptp(at3.reshape(-1, 3), axis=0).max() < 0.1 * max(self.pos(e)[1], 0.5):
+                        out.append((e, p, int(np.nonzero(lab == k)[0][0]), at3, own))
+        return out
+
+    def clear_layers(self):
+        """{part: a triangle of each piece, or True when it is the whole part} of the clear gloss layers over the eyes. The game draws everything solid, so
+        such a layer would be a lid. Exporters often lose the note that it is see-through, so this goes by what it does:
+        a painted eye that is covered all over was meant to be seen through its cover."""
+        reach, out = 0.02 * max(self.pos(self.human["head"])[1], 0.5), {}
+        them = self.eye_pieces()
+        for e, p, seed, front, tri in them:
+            m = self.material(p["material"])
+            others = [back for e2, q, _s, back, _t in them if e2 == e and q["material"] != p["material"] and self.material(q["material"])["base"] is not None]
+            covers = max((lies_over(front, b, reach) for b in others), default=0.0)
+            clear = m["factor"][3] < 0.9
+            if covers >= 0.75 or clear and (covers >= 0.25 or max((lies_over(b, front[:, ::-1], reach) for b in others), default=0.0) >= 0.5) \
+                    or covers >= 0.4 and m["base"] is not None and self.picture_alpha(p, m, tri) < 0.25:
+                out.setdefault(p["id"], []).append(seed)
+        return {k: True if len(v) == len(np.unique(self.pieces(k)[1])) else v for k, v in out.items()}
+
+    def picture_alpha(self, p, m, tri):
+        """How solid the picture is where these triangles use it, 0 to 1. 1 when that can't be told."""
+        at = self.js["meshes"][p["mesh"]]["primitives"][p["prim"]]["attributes"]
+        t = m["base"]
+        if f"TEXCOORD_{t['uv']}" not in at:
+            return 1.0
+        raw, ext = self.image_bytes(t["image"])
+        a = png_alpha(raw) if ext == "png" else None
+        if a is None:
+            return 1.0
+        uv = self.accessor(at[f"TEXCOORD_{t['uv']}"]).astype(np.float64)[tri]
+        uv = np.concatenate([uv.mean(1), (uv * [[[0.6], [0.2], [0.2]]]).sum(1), (uv * [[[0.2], [0.6], [0.2]]]).sum(1), (uv * [[[0.2], [0.2], [0.6]]]).sum(1)])
+        uv = uv * t["scale"] + t["offset"]
+        x, y = (np.floor(uv[:, i] * n).astype(int) % n for i, n in ((0, a.shape[1]), (1, a.shape[0])))
+        return float(a[y, x].mean()) / 255
+
+    # ---------------------------------------------------------------- writing a cut-down copy
+    def write_copy(self, out, hidden=(), for_blender=True, cut=None):
+        """The same model without what isn't needed. For Blender: numbered names, one material per part, no
+        textures, only the face shapes that are used. For the preview: textures and materials, no shapes, body sliders as they
+        are saved.
+        cut = {part: [a triangle of each loose piece to leave out]}."""
+        js = self.js
+        nodes = [{k: v for k, v in n.items() if k in ("name", "children", "translation", "rotation", "scale", "matrix", "mesh", "skin")} for n in self.nodes]
+        keep_t, defaults = {}, self.default_shapes()
+        if for_blender:
+            for m, t, _w in self.blink + self.aa + [b for _, bs, _ in self.face for b in bs]:
+                keep_t.setdefault(m, set()).add(t)
+            for m, d in defaults.items():
+                keep_t.setdefault(m, set()).update(d)
+        ids = {p["id"]: p for p in self.parts}
+        acc_map, accessors, bv_map, views, blobs, pos = {}, [], {}, [], [], 0
+
+        def put(raw):
+            nonlocal pos
+            blobs.append(raw)
+            pos += len(raw)
+            pad = -len(raw) % 4
+            if pad:
+                blobs.append(np.zeros(pad, np.uint8))
+                pos += pad
+
+        def bview(i):
+            if i not in bv_map:
+                v = js["bufferViews"][i]
+                o = v.get("byteOffset", 0)
+                nv = {"buffer": 0, "byteOffset": pos, "byteLength": v["byteLength"]}
+                if "byteStride" in v:
+                    nv["byteStride"] = v["byteStride"]
+                bv_map[i] = len(views)
+                views.append(nv)
+                put(np.asarray(self.bin[o:o + v["byteLength"]]))
+            return bv_map[i]
+
+        def acc(i):
+            if i not in acc_map:
+                a = json.loads(json.dumps({k: v for k, v in js["accessors"][i].items() if k not in ("name", "extras")}))
+                if "bufferView" in a:
+                    a["bufferView"] = bview(a["bufferView"])
+                if "sparse" in a:
+                    for k in ("indices", "values"):
+                        a["sparse"][k]["bufferView"] = bview(a["sparse"][k]["bufferView"])
+                acc_map[i] = len(accessors)
+                accessors.append(a)
+            return acc_map[i]
+
+        slid = {}
+
+        def with_sliders(mi, p, q):
+            """The preview shows the body the way its sliders are saved, like the finished avatar."""
+            for k in ("POSITION", "NORMAL"):
+                on = [(t, w) for t, w in defaults[mi].items() if t < len(p.get("targets", [])) and k in p["targets"][t]] if k in q["attributes"] else []
+                if not on:
+                    continue
+                key = (p["attributes"][k], tuple((p["targets"][t][k], w) for t, w in on))
+                if key not in slid:
+                    a = self.accessor(p["attributes"][k]).astype(np.float64)
+                    for t, w in on:
+                        a = a + w * self.accessor(p["targets"][t][k])
+                    if k == "NORMAL":
+                        a = a / np.maximum(np.linalg.norm(a, axis=1, keepdims=True), 1e-9)
+                    a = np.ascontiguousarray(a.astype("<f4"))
+                    views.append({"buffer": 0, "byteOffset": pos, "byteLength": a.nbytes})
+                    put(a.ravel().view(np.uint8))
+                    accessors.append({"bufferView": len(views) - 1, "componentType": 5126, "count": len(a), "type": "VEC3", "min": a.min(0).tolist(), "max": a.max(0).tolist()})
+                    slid[key] = len(accessors) - 1
+                q["attributes"][k] = slid[key]
+
+        materials = [] if for_blender else [{k: v for k, v in m.items() if k not in ("extras",)} for m in js.get("materials", [])]
+        for m in materials:
+            m["extensions"] = {k: v for k, v in m.get("extensions", {}).items() if k in ("KHR_materials_unlit", "KHR_materials_emissive_strength")}
+        meshes, mesh_map = [], {}
+        for mi in self.mesh_nodes:
+            prims, order = [], sorted(keep_t.get(mi, ()))
+            for pi, p in enumerate(js["meshes"][mi]["primitives"]):
+                pid = f"{mi}.{pi}"
+                if pid not in ids or pid in hidden:
+                    continue
+                q = {"attributes": {k: acc(v) for k, v in p["attributes"].items() if re.match(r"POSITION|NORMAL|TEXCOORD_|JOINTS_|WEIGHTS_", k)}}
+                if (cut or {}).get(pid) and p.get("mode", 4) == 4:
+                    tri, lab = self.pieces(pid)
+                    gone = {int(lab[t]) for t in cut[pid] if 0 <= t < len(tri)}
+                    tri = tri[~np.isin(lab, list(gone))]
+                    if not len(tri):
+                        continue
+                    views.append({"buffer": 0, "byteOffset": pos, "byteLength": tri.size * 4})
+                    put(tri.astype("<u4").ravel().view(np.uint8))
+                    accessors.append({"bufferView": len(views) - 1, "componentType": 5125, "count": int(tri.size), "type": "SCALAR"})
+                    q["indices"] = len(accessors) - 1
+                elif "indices" in p:
+                    q["indices"] = acc(p["indices"])
+                if p.get("mode", 4) != 4:
+                    q["mode"] = p["mode"]
+                if for_blender:
+                    q["material"] = len(materials)
+                    materials.append({"name": f"p{pid}"})
+                    if order and p.get("targets"):
+                        q["targets"] = [{"POSITION": acc(p["targets"][t]["POSITION"])} for t in order if "POSITION" in p["targets"][t]]
+                        if len(q["targets"]) != len(order):
+                            q["targets"] = []
+                else:
+                    if "material" in p:
+                        q["material"] = p["material"]
+                    q["extras"] = {"part": pid}
+                    if mi in defaults:
+                        with_sliders(mi, p, q)
+                if not q.get("targets", 1):
+                    q.pop("targets")
+                prims.append(q)
+            if prims:
+                mesh_map[mi] = len(meshes)
+                nm = {"name": f"m{mi:03d}", "primitives": prims}
+                if order and all("targets" in q for q in prims):
+                    nm["extras"] = {"targetNames": [f"k{t:04d}" for t in order]}
+                else:
+                    for q in prims:
+                        q.pop("targets", None)
+                meshes.append(nm)
+        used_skins = {}
+        for i, n in enumerate(nodes):
+            if for_blender:
+                n["name"] = bone_name(i)
+            if "mesh" in n:
+                if n["mesh"] in mesh_map:
+                    n["mesh"] = mesh_map[n["mesh"]]
+                    if "skin" in n:
+                        n["skin"] = used_skins.setdefault(n["skin"], len(used_skins))
+                else:
+                    n.pop("mesh")
+                    n.pop("skin", None)
+            else:
+                n.pop("skin", None)
+        if not meshes:
+            raise VrmError("Every part is hidden, so there is nothing to convert.")
+        skins = []
+        for old in used_skins:
+            s = js["skins"][old]
+            skins.append({"joints": list(s["joints"]), "inverseBindMatrices": acc(s["inverseBindMatrices"])} if "inverseBindMatrices" in s
+                         else {"joints": list(s["joints"])})
+        if for_blender and skins:
+            # Every humanoid bone has to exist as a bone, even one that moves no vertex.
+            have = set().union(*(set(s["joints"]) for s in skins))
+            need = [n for n in dict.fromkeys(self.human.values()) if n not in have]
+            main = max(skins, key=lambda s: len(set(s["joints"]) & set(self.human.values())))
+            if need and "inverseBindMatrices" in main:
+                a = accessors[main["inverseBindMatrices"]]
+                v = views[a["bufferView"]]
+                whole = np.concatenate([np.asarray(b) for b in blobs])
+                o = v["byteOffset"] + a.get("byteOffset", 0)
+                old = whole[o:o + 64 * a["count"]]
+                new = np.concatenate([np.linalg.inv(self.worlds[n]).T.astype("<f4").ravel() for n in need]).view(np.uint8)
+                views.append({"buffer": 0, "byteOffset": pos, "byteLength": len(old) + len(new)})
+                put(np.concatenate([old, new]))
+                accessors.append({"bufferView": len(views) - 1, "componentType": 5126, "count": a["count"] + len(need), "type": "MAT4"})
+                main["inverseBindMatrices"] = len(accessors) - 1
+                main["joints"] += need
+        g = {"asset": {"version": "2.0", "generator": "StandIn"}, "scene": 0, "scenes": [{"nodes": js["scenes"][js.get("scene", 0)]["nodes"]}],
+             "nodes": nodes, "meshes": meshes, "accessors": accessors, "materials": materials}
+        if skins:
+            g["skins"] = skins
+        used = sorted({"KHR_texture_transform"}.union(*(m.get("extensions", {}) for m in materials))) if materials else []
+        if used:
+            g["extensionsUsed"] = used
+        if not for_blender and js.get("images"):
+            g["images"] = [{"bufferView": bview(im["bufferView"]), "mimeType": im.get("mimeType", "image/png")} if "bufferView" in im
+                           else {"uri": "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="} for im in js["images"]]
+            g["textures"] = js.get("textures", [])
+            g["samplers"] = js.get("samplers", [])
+            if not g["samplers"]:
+                g.pop("samplers")
+        g["bufferViews"] = views
+        g["buffers"] = [{"byteLength": pos}]
+        head = json.dumps(g, separators=(",", ":")).encode()
+        head += b" " * (-len(head) % 4)
+        with open(out, "wb") as f:
+            f.write(struct.pack("<4sII", b"glTF", 2, 28 + len(head) + pos))
+            f.write(struct.pack("<I4s", len(head), b"JSON") + head)
+            f.write(struct.pack("<I4s", pos, b"BIN\0"))
+            for b in blobs:
+                f.write(memoryview(np.ascontiguousarray(b)))
+
+    # ---------------------------------------------------------------- what the app shows
+    def summary(self):
+        meta = (self.v1 or self.v0).get("meta", {}) or {}
+        if self.v1:
+            lic = dict(title=meta.get("name", ""), author=", ".join(meta.get("authors", [])), modify=meta.get("modification", "prohibited"),
+                       redistribute=bool(meta.get("allowRedistribution", False)))
+        else:
+            ln = meta.get("licenseName", "")
+            lic = dict(title=meta.get("title", ""), author=meta.get("author", ""), modify="prohibited" if "ND" in ln else "not stated",
+                       redistribute=ln.startswith("CC"))
+        legs = {s: self.legs(s) for s in ("left", "right")}
+        self.add_auto_springs()
+        chains, kinds = self.chain_list(), {}
+        for c in chains:
+            if c["kind"] is not None:
+                kinds[KIND_NAMES[c["kind"]]] = kinds.get(KIND_NAMES[c["kind"]], 0) + 1
+        height = float(max(self.pos(self.human["head"])[1] - min(self.pos(self.human[s + "Foot"])[1] for s in ("left", "right")), 0))
+        mats = []
+        for i in sorted({p["material"] for p in self.parts if p["material"] is not None}):
+            m = self.material(i)
+            mats.append(dict(index=i, name=m["name"] or f"Material {i}", color=m["base"] is not None, normal=m["normal"] is not None,
+                             glow=m["glow"] is not None and max(m["glow_factor"]) > 0.01, alpha=m["alpha"]))
+        return dict(version=self.version, license=lic, tris=sum(p["tris"] for p in self.parts), height=height, bones=len(self.nodes),
+                    parts=[{k: p[k] for k in ("id", "name", "material", "material_name", "tris", "skinned")} for p in self.parts], materials=mats,
+                    found=dict(legs=legs["left"][1], leg_bones=[self.names[i] for i in legs["left"][0]], swing=kinds, eyes=len(self.eyes()),
+                               blink=bool(self.blink), jaw="bone" if self.jaw() is not None else "shape" if self.aa else "none",
+                               face=[m for m, _, _ in self.face], fingers=sum("Thumb" in k or any(f in k for f in ("Index", "Middle", "Ring", "Little")) for k in self.human),
+                               wings="wrist" if self.hand_wings() else "back" if any(c["kind"] == 4 for c in self.springs) else "",
+                               glow=any(m["glow"] for m in mats), normals=any(m["normal"] for m in mats)),
+                    clear=self.clear_layers(), chains=chains, notes=sorted(set(self.notes)), format=INFO_FORMAT)
+
+
+if __name__ == "__main__":
+    import sys
+    import time
+    for f in sys.argv[1:]:
+        t = time.time()
+        s = Vrm(f).summary()
+        print(os.path.basename(f), f"{time.time() - t:.1f}s", json.dumps(s, indent=1, ensure_ascii=False))

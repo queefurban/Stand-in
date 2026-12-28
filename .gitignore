@@ -1,0 +1,9 @@
+__pycache__/
+*.pyc
+*.tmp
+target/
+library/
+Stand-In library/
+*.dll
+*.vrm
+*.zip

@@ -1,0 +1,10 @@
+# Keys and start values of the avatar mod. Everything else is in the game folder: mods\viper_model_replacement.toml
+[keys]
+menu = "F5"
+toggle = "F2"
+
+[mod]
+enabled = false
+remember = false
+to = "glb:none.glb"
+jason_to = "glb:none.glb"

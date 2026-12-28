@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Stand-In</title>
+<link rel="icon" href="/ui/icon.svg">
+<link rel="stylesheet" href="/ui/style.css">
+<script type="importmap">{"imports":{"three":"/ui/vendor/three.module.min.js"}}</script>
+</head>
+<body>
+<header>
+  <h1>Stand-In</h1>
+  <div id="game" class="game" aria-live="polite"></div>
+  <button id="openSettings" class="plain">Settings</button>
+</header>
+
+<main>
+  <nav aria-label="Your avatars">
+    <button id="add" class="add">Add a VRM</button>
+    <ul id="library"></ul>
+    <input id="pickVrm" type="file" accept=".vrm" hidden>
+  </nav>
+
+  <section id="stage" aria-label="3D view">
+    <canvas id="view"></canvas>
+    <div id="empty" class="empty">
+      <h2>Drop a VRM here</h2>
+      <p>It gets fitted to Jason or Lucia, slimmed down to what the game can hold, and installed with a way back. Everything stays on this PC.</p>
+      <button class="main" id="addBig">Choose a file</button>
+    </div>
+    <div id="busy" class="busy" hidden><span></span></div>
+    <div id="picked" class="picked" hidden>
+      <strong></strong><span></span>
+      <div><button id="hidePiece">Hide this piece</button><button id="hidePart">Hide the whole part</button><button id="unpick" class="plain" aria-label="Close">Close</button></div>
+    </div>
+    <div id="tools" class="tools" hidden>
+      <div class="seg" role="group" aria-label="Which model to show">
+        <button data-show="source" aria-pressed="true">Original</button>
+        <button data-show="build" aria-pressed="false">In-game model</button>
+      </div>
+      <div class="group" role="group" aria-label="View options">
+        <button data-tool="wire" aria-pressed="false">Triangles</button>
+        <button data-tool="night" aria-pressed="false">Night</button>
+        <button data-tool="walk" aria-pressed="false">Walk</button>
+      </div>
+      <p id="hint"></p>
+    </div>
+  </section>
+
+  <aside id="panel" hidden aria-label="Avatar settings">
+    <div class="scroll">
+      <input id="name" class="name" aria-label="Name" maxlength="80" spellcheck="false">
+      <p id="by" class="by"></p>
+
+      <h2>Stands in for</h2>
+      <div class="who" role="group" aria-label="Character to replace">
+        <button data-who="jason">Jason</button>
+        <button data-who="lucia">Lucia</button>
+      </div>
+
+      <p id="moves" class="moves"></p>
+      <div id="notes"></div>
+
+      <h2>Show or hide</h2>
+      <p class="small">Untick what you don't need, or click the model to hide a single piece.</p>
+      <ul id="parts" class="parts"></ul>
+
+      <h2>Quick settings</h2>
+      <div id="quick" class="opts"></div>
+
+      <button id="more" class="more" aria-expanded="false" aria-controls="advanced"><span>Advanced settings</span><em></em></button>
+      <div id="advanced" hidden>
+      <h2>Found in this file</h2>
+      <dl id="found"></dl>
+
+      <h2>Pictures</h2>
+      <p class="small">Add your own colour, normal or glow picture to a material. PNG or JPG.</p>
+      <ul id="mats" class="mats"></ul>
+      <input id="pickTex" type="file" accept=".png,.jpg,.jpeg" hidden>
+
+      <h2>Everything you can adjust</h2>
+      <p class="small">The start values fit most avatars. Change one thing, convert again and compare.</p>
+      <div id="opts" class="opts"></div>
+      <div id="swing" class="swing">
+        <span id="swingText"></span>
+        <button id="swingPick">Take swing from another VRM</button>
+        <button id="swingDrop" class="plain" hidden>Remove</button>
+        <input id="pickSwing" type="file" accept=".vrm" hidden>
+      </div>
+      </div>
+
+      <button id="remove" class="plain danger">Remove from the library</button>
+    </div>
+
+    <footer>
+      <div id="result"></div>
+      <div id="progress" class="progress" hidden>
+        <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i></div>
+        <span></span><button id="stop" class="plain">Stop</button>
+      </div>
+      <div class="actions">
+        <button id="convert" class="main">Convert</button>
+        <button id="install">Install</button>
+      </div>
+      <p id="why" class="small"></p>
+    </footer>
+  </aside>
+</main>
+
+<dialog id="ask">
+  <form method="dialog">
+    <h2></h2><p></p>
+    <div class="row"><button value="no" class="plain">Cancel</button><button value="yes" class="main"></button></div>
+  </form>
+</dialog>
+
+<dialog id="settings">
+  <form method="dialog">
+    <h2>Settings</h2>
+    <label>Game folder<input id="setGame" spellcheck="false" placeholder="The folder with GTA VI and its mods folder"></label>
+    <label>Blender<input id="setBlender" spellcheck="false" placeholder="…\blender.exe"></label>
+    <p id="setError" class="error" role="alert"></p>
+    <div id="mod" class="mod"></div>
+    <div class="row"><button value="no" class="plain">Cancel</button><button id="setSave" type="button" class="main">Save</button></div>
+  </form>
+</dialog>
+
+<div id="toast" role="status" aria-live="polite"></div>
+<script type="module" src="/ui/app.js"></script>
+</body>
+</html>
