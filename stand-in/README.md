@@ -1,6 +1,6 @@
 # Stand-In
 
-Turns a VRM avatar into Jason or Lucia for GTA VI on VODKA. Pick a file, pick a character, press Convert, press Install, then press F2 in the game. Everything runs on your own PC and nothing is uploaded.
+Turns a VRM avatar into Jason or Lucia for GTA VI on VODKA. Pick a file, pick a character, press Convert, press Install, then press F2 in the game. Everything runs on your own PC and nothing is uploaded. Once a day it looks on GitHub for a newer version; you can turn that off in Settings.
 
 It works with humanoid avatars of any kind: people, anthro and furry characters, with or without tail, ears and wings. In short:
 
@@ -51,7 +51,10 @@ What carries over:
 |---|---|
 | **Swinging hair, ears and tails** | You don't have to set anything up. If the VRM has spring bones, they are used. If not, Stand-In makes swing up from the bone names (`Tail`, `Ear_L`, `Hair_02`…). VRChat's PhysBones aren't part of a VRM. |
 | **Face** | Blinking, brows, smile and mouth shapes are found by their usual names (ARKit, VRCFaceTracking, VRChat, VRoid, MMD). Leave the blend shapes in when you export. |
-| **Textures** | Colour, normal and glow pictures. Special shaders such as Poiyomi often lose their normal and glow pictures in the export. You can add them again in Stand-In under **Pictures**. |
+| **Textures** | Colour, normal and glow pictures. Poiyomi and other special shaders are exported with their colour picture only, see **Glow** below. |
+
+**Glow (emission).** The export only keeps glow from materials that use Unity's **Standard** shader or **VRM10/MToon10**. To keep it, make a copy of the avatar and of its materials, set the copies to **Standard**, put the colour picture back in if it is gone, tick **Emission**, put the emission picture in and set its colour to white. Then export the copy.
+You can also skip that and set the glow in Stand-In, under **Glow**: press **Add emission map** and pick the files (often called `…_Emission.png`, several at once). Stand-In guesses the material from the name, you confirm with **Use**. Or click a marking on the avatar and everything in that colour glows.
 
 Only convert avatars that are yours or whose license allows changes.
 
@@ -97,7 +100,7 @@ The start values suit most avatars. If something is off:
 | **Face** moves too much or too little | Face | Strength |
 | Eyes, leather or metal look dull, fur too shiny | Pictures | The shine menu next to each material |
 | **Eyes** are covered, empty or one flat colour | Show or hide | A clear layer lies over them, and the game draws it solid. Stand-In leaves such layers out by itself. If one is left, click the eye on the model and hide the layer |
-| Markings should glow | Pictures | Add a glow picture that is black except for the markings |
+| Markings should glow | Glow | Click a marking on the avatar, or press Add emission map and pick the file |
 | Looks blocky | Detail, Show or hide | **Full**, and raise the detail of that part |
 | Frame rate drops | Detail | **Balanced** or **Light**, and 4096 pixel textures |
 | Picture at the **character switch** is badly framed | Picture at the character switch | Zoom, Turn, Up or down, then **Take it again**. No new conversion needed |

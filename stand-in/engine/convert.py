@@ -536,10 +536,9 @@ def fit(v, arm, meshes, H, legs, L, job):
                                            for s, side in (("L", "left"), ("R", "right"))], L, log)
         if most > 0.12:
             warn("arms", f"The arms were changed by up to {most * 100:.0f} cm to match the game character. Turn off \"Match arm length\" if they look wrong.")
-    off = max((head(legs[s][2]) - L[f"SKEL_{s}_Foot"]).length for s in "LR")
-    if opts.get("legs", "auto") == "on" or (opts.get("legs", "auto") == "auto" and off > 0.10):
-        most = limbs.stretch(arm, meshes, [(f"{side} leg", tuple(legs[s]), tuple(f"SKEL_{s}_{k}" for k in ("Thigh", "Calf", "Foot"))) for s, side in (("L", "left"), ("R", "right"))], L, log)
-        warn("legs", f"The feet were {off * 100:.0f} cm from the game character's, so the legs were changed to reach (up to {most * 100:.0f} cm).")
+    most, _ = limbs.legs(arm, meshes, legs, L, opts.get("legs", "auto"), log)
+    if most > 0.12:
+        warn("legs", f"The legs were changed by up to {most * 100:.0f} cm, so the knees bend where the game bends them and the feet stand on the ground.")
     if opts.get("hand_fit", True):
         pose.fit_hands(arm, meshes, mapped, H, L, opts, log, warn)
     rest5 = springs.capture(arm)
@@ -1274,7 +1273,7 @@ def convert(job):
     obj = join(arm, meshes)
     ids = part_ids(obj)
     by_id = {p["id"]: p for p in v.parts}
-    pics = atlas.Pictures(v, os.path.join(out, "tmp"), job.get("textures", {}), log)
+    pics = atlas.Pictures(v, os.path.join(out, "tmp"), job.get("textures", {}), log, job.get("glows"))
     mats = {i: pics.material(by_id[i]["material"]) for i in ids}
     tri_in = {}
     for i, n in zip(*np.unique(triangles(obj.data)[1], return_counts=True)):

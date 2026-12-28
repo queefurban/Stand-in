@@ -11,8 +11,8 @@ import time
 from install import InstallError, sha
 
 NAME = "viper_model_replacement.dll"
-MARKS = {"detail": b"full detail", "waist": b"waist:", "fingers": b"MHND", "face": b"MFAC", "weight": b"MWGT", "cloth": b"MCLO", "twist": b"forearms turn", "portrait": b"portraits:", "hips": b"pointed at the pelvis"}
-WORDS = {"hips": "hips and a tail that keep their size in a crouch", "fingers": "moving fingers", "face": "facial expressions", "weight": "heavy tails and wings", "cloth": "wing skin that hangs", "twist": "forearms that turn with the hand", "portrait": "the picture at the character switch"}
+MARKS = {"detail": b"full detail", "waist": b"waist:", "fingers": b"MHND", "face": b"MFAC", "weight": b"MWGT", "cloth": b"MCLO", "twist": b"forearms turn", "portrait": b"portraits:", "hips": b"pointed at the pelvis", "chest": b" near and far (bone"}
+WORDS = {"hips": "hips and a tail that keep their size in a crouch", "chest": "a chest that keeps its width on Jason", "fingers": "moving fingers", "face": "facial expressions", "weight": "heavy tails and wings", "cloth": "wing skin that hangs", "twist": "forearms that turn with the hand", "portrait": "the picture at the character switch"}
 FILES = {"fingers": "model_hands.bin", "face": "model_faces.bin", "weight": "model_weight.bin", "cloth": "model_cloth.bin", "portrait": "model_portrait.tex"}
 
 
@@ -64,7 +64,7 @@ class Mod:
             pass
         if s:
             known[s["sha"]] = s["version"]
-        return dict(found=bool(i), version=known.get(i["sha"]) if i else None, can=i["can"] if i else [], new=s["version"] if s and (not i or i["sha"] != s["sha"]) else None,
+        return dict(found=bool(i), sha=i["sha"] if i else None, lacks=bool(i and len(i["can"]) < len(MARKS)), version=known.get(i["sha"]) if i else None, can=i["can"] if i else [], new=s["version"] if s and (not i or i["sha"] != s["sha"]) else None,
                     undo=bool(i and log and log[-1]["sha"] == i["sha"] and log[-1].get("backup")))
 
     def fits(self, build, level):
@@ -76,7 +76,7 @@ class Mod:
             return "Your avatar mod is too old for this version of Stand-In. Run the installer of the newer mod first.", []
         if level != "light" and "detail" not in i["can"]:
             return "Your avatar mod can't show this much detail. Update the mod, or convert again with Detail set to Light.", []
-        return None, [WORDS[k] for k, f in FILES.items() if k not in i["can"] and os.path.isfile(os.path.join(build, f))] + [WORDS["hips"]] * ("hips" not in i["can"])
+        return None, [WORDS[k] for k, f in FILES.items() if k not in i["can"] and os.path.isfile(os.path.join(build, f))] + [WORDS[k] for k in ("hips", "chest") if k not in i["can"]]
 
     def _put(self, src, want):
         tmp = self.path + ".standin-new"

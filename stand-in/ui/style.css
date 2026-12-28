@@ -176,3 +176,26 @@ dialog .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22
 
 @media (max-width: 1050px) { main { grid-template-columns: 74px minmax(0, 1fr) 320px; } main.bare { grid-template-columns: 74px minmax(0, 1fr); } nav { padding: 12px 8px; } #library button { grid-template-columns: 1fr; padding: 5px; } #library button span:not(.blank) { display: none; } .add { font-size: 12px; padding: 7px 2px; } #hint { display: none; } }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+.update { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; padding: 8px 18px; background: var(--raise); border-bottom: 1px solid var(--line); font-size: 13.5px; }
+.update[hidden] { display: none; }
+.update span { flex: 1 1 320px; }
+.update a, #updateText a { color: var(--sun); font-weight: 600; }
+dialog label.tick { display: flex; align-items: center; gap: 8px; }
+dialog label.tick input { display: inline-block; width: auto; margin: 0; }
+.glows li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+.glows .m { display: flex; align-items: center; gap: 8px; margin-bottom: 5px; }
+.glows .m > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.glows select, .glowAdd select { font: inherit; font-size: 12.5px; color: var(--text); background: var(--raise); border: 1px solid var(--line); border-radius: 6px; padding: 4px 6px; min-width: 0; }
+.glows label { display: grid; grid-template-columns: 110px 1fr 42px; align-items: center; gap: 8px; font-size: 12.5px; color: var(--soft); padding: 2px 0; }
+.glows input { width: 100%; min-width: 0; accent-color: var(--who); }
+.glows output { text-align: right; }
+.glows .dots { display: flex; gap: 4px; }
+.glows .dots button { width: 18px; height: 18px; min-width: 0; padding: 0; border-radius: 50%; border: 1px solid var(--line); }
+.glowAdd { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.glowAdd button { flex: 1; white-space: nowrap; }
+.glowAdd select { flex: 1 1 100%; }
+.glows .row { display: flex; gap: 8px; }
+.glows .row select { flex: 1; }
+#glowPick[aria-pressed="true"] { color: var(--ink); background: var(--who); border-color: var(--who); }
+#stage.picking canvas { cursor: crosshair; }
+.glows li > button { font-size: 12.5px; padding: 2px 0; }

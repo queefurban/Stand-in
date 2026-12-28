@@ -14,6 +14,7 @@
   <div id="game" class="game" aria-live="polite"></div>
   <button id="openSettings" class="plain">Settings</button>
 </header>
+<div id="update" class="update" role="status" hidden></div>
 
 <main>
   <nav aria-label="Your avatars">
@@ -69,6 +70,12 @@
       <h2>Quick settings</h2>
       <div id="quick" class="opts"></div>
 
+      <h2>Glow</h2>
+      <p id="glowText" class="small"></p>
+      <ul id="glows" class="glows"></ul>
+      <ul id="glowFiles" class="glows"></ul>
+      <div class="glowAdd"><button id="glowMap" title="The picture with only the glowing places on black. In Unity it is the Emission Map, often called …_Emission.png. PNG or JPG, several at once if you like.">Add emission map</button><button id="glowPick" aria-pressed="false">Click what should glow</button><select id="glowAdd" aria-label="Choose a material and its emission map"></select><input id="pickMap" type="file" accept=".png,.jpg,.jpeg" multiple hidden></div>
+
       <button id="more" class="more" aria-expanded="false" aria-controls="advanced"><span>Advanced settings</span><em></em></button>
       <div id="advanced" hidden>
       <h2>Found in this file</h2>
@@ -122,6 +129,12 @@
     <label>Blender<input id="setBlender" spellcheck="false" placeholder="…\blender.exe"></label>
     <p id="setError" class="error" role="alert"></p>
     <div id="mod" class="mod"></div>
+    <div class="mod">
+      <label class="tick"><input id="setUpdates" type="checkbox"> Look for updates once a day</label>
+      <p class="small">Reads the list of releases on GitHub. Nothing about you or your avatars is sent, and nothing installs by itself.</p>
+      <button id="lookNow" type="button">Look now</button>
+      <p id="updateText" class="small" role="status"></p>
+    </div>
     <div class="row"><button value="no" class="plain">Cancel</button><button id="setSave" type="button" class="main">Save</button></div>
   </form>
 </dialog>

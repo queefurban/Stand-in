@@ -31,10 +31,24 @@ def write_tex(path, rgba_bottom_first):
         f.write(a.tobytes())
 
 
+def alike(p, colors, reach):
+    """How much each pixel (0 to 255) counts as one of the chosen colours, 0 to 1. ui/stage.js has the same sum."""
+    w = np.zeros(p.shape[:-1], np.float32)
+    f = p.astype(np.float32) / 255
+    tone = lambda c: np.stack([0.3 * (c[..., 0] * 0.299 + c[..., 1] * 0.587 + c[..., 2] * 0.114), (c[..., 2] - c[..., 1]) * 0.5, (c[..., 0] - c[..., 1]) * 0.5], -1)
+    a, far = tone(f), max(0.02, 0.4 * reach)
+    for c in colors:
+        d = np.sqrt(((a - tone(np.array([int(c[k:k + 2], 16) for k in (1, 3, 5)], np.float32) / 255)) ** 2).sum(-1))
+        t = np.clip((far - d) / (far * 0.35), 0, 1)
+        w = np.maximum(w, t * t * (3 - 2 * t))
+    return w
+
+
 class Pictures:
     """Loads pictures once. Kept as 8-bit, rows from the bottom, the way Blender counts V."""
 
-    def __init__(self, v, tmp, extra, log):
+    def __init__(self, v, tmp, extra, log, glows=None):
+        self.glows = {int(k): x for k, x in (glows or {}).items()}
         self.v, self.tmp, self.extra, self.log = v, tmp, {int(k): x for k, x in extra.items()}, log
         self.cache, self.small = {}, {}
         os.makedirs(tmp, exist_ok=True)
@@ -50,9 +64,38 @@ class Pictures:
             m["normal"], m["normal_scale"] = mine(ex["normal"], m["base"]), 1.0
         if ex.get("glow"):
             m["glow"], m["glow_factor"], m["glow_own"] = mine(ex["glow"], m["base"]), [1, 1, 1], True
-        if m["glow"] is not None and max(m["glow_factor"]) <= 0.01:
-            m["glow"] = None
+        s = self.glows.get(i) if i is not None else None
+        if s:  # the person's own choice for this material
+            how, power = s.get("how", "file"), float(s.get("power", 1))
+            if how in ("all", "color"):
+                m["glow"], m["glow_factor"], m["glow_own"] = m["base"], [f * power for f in m["factor"][:3]], True
+                m["glow_flat"] = how == "all" and not m["base"]
+                m["glow_pick"] = (how, tuple(s.get("colors", ())), float(s.get("range", 0.35)))
+            elif how == "file":  # chosen by hand: also a map that is switched off in the file, or one that covers everything
+                on = m["glow_factor"] if max(m["glow_factor"]) > 0.001 or not m["glow"] else [1, 1, 1]
+                m["glow_factor"], m["glow_own"] = [f * power for f in on], True
+            else:
+                m["glow_factor"] = [0, 0, 0]
+        if max(m["glow_factor"]) <= 0.001:
+            m["glow"], m["glow_flat"] = None, False
+        elif m["glow"] is None:
+            m["glow_flat"] = True  # a glow colour without a picture: all of it
         return m
+
+    def glow(self, m):
+        """The picture that glows: the glow picture itself, or the colour picture with only the chosen colours left."""
+        how, colors, reach = m.get("glow_pick", ("file", (), 0))
+        if how != "color":
+            return self.get(m["glow"]["image"])
+        key = ("glow", m["glow"]["image"], colors, reach)
+        if key not in self.cache:
+            img = self.get(m["glow"]["image"])
+            out = np.zeros_like(img)
+            for r in range(0, img.shape[0], 256):
+                p = img[r:r + 256, :, :3]
+                out[r:r + 256, :, :3] = np.rint(to_srgb(LUT[p] * alike(p, colors, reach)[..., None]) * 255)
+            self.cache[key] = out
+        return self.cache[key]
 
     def get(self, ref):
         if ref not in self.cache:
@@ -362,10 +405,10 @@ def build(v, obj, ids, mats, pics, out, opts, shine, target, eye_mid, on_head, l
         pad = lambda t, p: np.pad(t, ((p, p), (p, p), (0, 0)), mode="edge")
         small, sp = int(round(size * k)) - 2 * int(PAD * k), int(PAD * k)
         x2, r2, s2 = int(x * k), int(r0 * k), int(size * k)
-        if m["glow"] and opts.get("glow", True):
+        if (m["glow"] or m.get("glow_flat")) and opts.get("glow", True):
             gf = np.array(m["glow_factor"], np.float32)
-            gimg = pics.get(m["glow"]["image"])
-            e = np.clip(sample(gimg, g["box"], small, m["glow"]["wrap"], True) * gf, 0, 1)
+            gimg = None if m.get("glow_flat") else pics.glow(m)
+            e = np.broadcast_to(np.clip(gf, 0, 1), (small, small, 3)).astype(np.float32) if gimg is None else np.clip(sample(gimg, g["box"], small, m["glow"]["wrap"], True) * gf, 0, 1)
             c = np.minimum((rel.mean(1) * small).astype(int), small - 1)
             lit = float((area[g["faces"]] * (e.max(-1)[c[:, 1], c[:, 0]] > 0.03)).sum())
             # Many avatars reuse their whole colour picture as a faint "glow" for toon shading. Only markings may glow.
@@ -374,7 +417,8 @@ def build(v, obj, ids, mats, pics, out, opts, shine, target, eye_mid, on_head, l
             else:
                 lit_total += lit
                 glow[r2:r2 + s2, x2:x2 + s2, :3] = np.rint(pad(e, sp) * 255)
-                lin = lin + np.clip(sample(gimg, g["box"], inner, m["glow"]["wrap"], True) * gf, 0, 1)
+                if "glow_pick" not in m:  # otherwise the colour is in the colour picture already
+                    lin = lin + (np.clip(gf, 0, 1) if gimg is None else np.clip(sample(gimg, g["box"], inner, m["glow"]["wrap"], True) * gf, 0, 1))
         col[r0:r0 + size, x:x + size, :3] = np.rint(pad(to_srgb(lin), PAD) * 255)
         q = S // 1024
         surf[r0 // q:(r0 + size + q - 1) // q, x // q:(x + size + q - 1) // q, :2] = SHINE.get(g["shine"], SHINE["normal"])
@@ -389,7 +433,7 @@ def build(v, obj, ids, mats, pics, out, opts, shine, target, eye_mid, on_head, l
         log(f"sheet: {', '.join(dict.fromkeys(g['names']))}: {size} px at ({x},{y}), {g['share'] * 100:.0f}% of the surface"
             + (f", area {tuple(round(b, 2) for b in g['box'])}" if g["box"] != (0, 0, 1, 1) else ""))
     if skipped:
-        warn("glow_all", "Left out a glow that covered all of " + ", ".join(skipped) + ". Only markings may glow. Add your own glow picture there if you want it.")
+        warn("glow_all", "Left out a glow that covered all of " + ", ".join(skipped) + ". If you want it, move its Brightness under Glow, or add an emission map of your own.")
     me.uv_layers[0].data.foreach_set("uv", uv_out.ravel())
     if S > 4096:  # the .tex files are only the fallback then
         write_tex(os.path.join(out, "tmp", "big.tex"), col)
@@ -464,4 +508,4 @@ def pack(out, log):
 
 def json_key(m):
     t = lambda x: None if not x else (x["image"], tuple(x["offset"]), tuple(x["scale"]), x["rotation"], tuple(x["wrap"]), x["uv"])
-    return (t(m["base"]), tuple(round(float(c), 3) for c in m["factor"]), t(m["glow"]), t(m["normal"]), m["alpha"] != "OPAQUE")
+    return (t(m["base"]), tuple(round(float(c), 3) for c in m["factor"]), t(m["glow"]), t(m["normal"]), m["alpha"] != "OPAQUE", m.get("glow_pick"), tuple(round(float(c), 3) for c in m["glow_factor"]))

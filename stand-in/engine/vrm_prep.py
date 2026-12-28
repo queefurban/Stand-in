@@ -20,7 +20,7 @@ REQUIRED = ["hips", "spine", "head"] + [s + b for s in ("left", "right") for b i
 KIND_NAMES = {0: "tail", 1: "ears", 2: "hair and cloth", 3: "whiskers", 4: "wings", 5: "jaw", 6: "eyes"}
 
 
-INFO_FORMAT = 4  # goes up when summary() says more; the window then reads stored files again
+INFO_FORMAT = 5  # goes up when summary() says more; the window then reads stored files again
 KIND_IDS = {"tail": 0, "ears": 1, "hair": 2, "whiskers": 3, "wings": 4}
 
 # The face movements the mod knows. For each: names of shapes that do it, as they come in face-tracking sets (ARKit, Unified
@@ -899,7 +899,10 @@ class Vrm:
                 q["attributes"][k] = slid[key]
 
         materials = [] if for_blender else [{k: v for k, v in m.items() if k not in ("extras",)} for m in js.get("materials", [])]
-        for m in materials:
+        for i, m in enumerate(materials):
+            old = (((self.v0 or {}).get("materialProperties") or [{}] * (i + 1))[i:i + 1] or [{}])[0].get("textureProperties", {}).get("_EmissionMap")
+            if "emissiveTexture" not in m and isinstance(old, int):  # so that the window can show it
+                m["emissiveTexture"], m["emissiveFactor"] = {"index": old}, [min(1.0, max(0.0, float(c))) for c in self.material(i)["glow_factor"]]
             m["extensions"] = {k: v for k, v in m.get("extensions", {}).items() if k in ("KHR_materials_unlit", "KHR_materials_emissive_strength")}
         meshes, mesh_map = [], {}
         for mi in self.mesh_nodes:
@@ -1032,7 +1035,7 @@ class Vrm:
         for i in sorted({p["material"] for p in self.parts if p["material"] is not None}):
             m = self.material(i)
             mats.append(dict(index=i, name=m["name"] or f"Material {i}", color=m["base"] is not None, normal=m["normal"] is not None,
-                             glow=m["glow"] is not None and max(m["glow_factor"]) > 0.01, alpha=m["alpha"]))
+                             glow=max(m["glow_factor"]) > 0.01, glow_map=m["glow"] is not None, alpha=m["alpha"]))
         return dict(version=self.version, license=lic, tris=sum(p["tris"] for p in self.parts), height=height, bones=len(self.nodes),
                     parts=[{k: p[k] for k in ("id", "name", "material", "material_name", "tris", "skinned")} for p in self.parts], materials=mats,
                     found=dict(legs=legs["left"][1], leg_bones=[self.names[i] for i in legs["left"][0]], swing=kinds, eyes=len(self.eyes()),

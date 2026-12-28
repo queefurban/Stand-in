@@ -1,7 +1,7 @@
 """Stand-In: the app's local half. Serves the window, keeps the avatar library, runs conversions, installs.
 
 Runs on Blender's own Python, so nothing else has to be installed. Listens on 127.0.0.1 only, and only answers
-requests that carry this start's secret. Nothing is sent anywhere."""
+requests that carry this start's secret. The only thing it asks the internet is GitHub's list of releases (engine/updates.py)."""
 import hashlib
 import json
 import os
@@ -23,6 +23,7 @@ import install  # noqa: E402
 import mod  # noqa: E402
 import rig  # noqa: E402
 import runner  # noqa: E402
+import updates  # noqa: E402
 from vrm_prep import INFO_FORMAT, Vrm, VrmError  # noqa: E402
 
 LIB = os.environ.get("STANDIN_LIBRARY") or os.path.join(os.path.expanduser("~"), "Stand-In library")  # launch.ps1 decides and passes it on
@@ -30,7 +31,7 @@ UI = os.path.join(HERE, "ui")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg",
          ".glb": "model/gltf-binary", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml"}
 SERVED = re.compile(r"^(preview\.glb|thumb\.png|textures/[0-9]+_(color|normal|glow)_[0-9a-f]+\.(png|jpg)|build/(jason|lucia)/(model\.glb|sheet\.png|sheet_n\.png|sheet_e\.png|portrait\.png|log\.txt))$")
-ENGINE = 4  # goes up when the converter makes something new; finished avatars of an older one are marked as out of date
+ENGINE = 5  # goes up when the converter makes something new; finished avatars of an older one are marked as out of date
 # Every setting of an avatar: its start value, then True/False, a list of words, or (least, most); "auto" next to numbers means "work it out".
 OPTIONS = dict(
     detail_level=("full", ("full", "balanced", "light")), sheet=("4K", ("4K", "8K")), packed=(True, bool), hide_covered=(True, bool),
@@ -42,9 +43,23 @@ OPTIONS = dict(
     face=(True, bool), face_strength=(1.0, (0, 2)), jaw=(True, bool), eyes=(True, bool),
     glow=(True, bool), normal_strength=(1.0, (0, 2)), smooth_skin=(True, bool), portrait_zoom=(1.0, (0.5, 2.5)), portrait_turn=(20, (-90, 90)), portrait_height=(0, (-25, 25)))
 SHINE, KINDS = ("matte", "normal", "satin", "shiny", "wet"), ("tail", "ears", "hair", "whiskers", "wings", "still")
-DEFAULTS = dict(target="lucia", hidden=[], cut={}, detail={}, shine={}, chains={}, options={k: v[0] for k, v in OPTIONS.items()})
+DEFAULTS = dict(target="lucia", hidden=[], cut={}, detail={}, shine={}, glows={}, chains={}, options={k: v[0] for k, v in OPTIONS.items()})
 with open(os.path.join(HERE, "VERSION"), encoding="utf8") as _f:
     VERSION = _f.read().strip()
+
+
+def glow_value(v):
+    """How one material glows, None for "as in the file"."""
+    if not isinstance(v, dict) or v.get("how") not in ("file", "off", "all", "color"):
+        return None
+    n = lambda k, first, lo: min(1.0, max(lo, float(v[k]))) if isinstance(v.get(k), (int, float)) and v[k] == v[k] else first
+    g = dict(how=v["how"], power=n("power", 1.0, 0.05))
+    if g["how"] == "color":
+        g["colors"] = [c.lower() for c in v.get("colors") or [] if isinstance(c, str) and re.fullmatch(r"#[0-9a-fA-F]{6}", c)][:6]
+        g["range"] = n("range", 0.35, 0.05)
+        if not g["colors"]:
+            return None
+    return g
 
 
 def allowed_value(key, v):
@@ -144,7 +159,7 @@ class Library:
         s = a["settings"]
         tex = {m: {k: os.path.join(d, "textures", f) for k, f in slots.items()} for m, slots in a.get("textures", {}).items() if slots}
         j = dict(vrm=os.path.join(d, "source.vrm"), target=target, skeleton=os.path.join(HERE, "engine", "skeletons", target + ".json"), name=a["name"],
-                 options=s["options"], hidden=sorted(s["hidden"]), cut=s["cut"], detail=s["detail"], shine=s["shine"], chains=s["chains"], textures=tex)
+                 options=s["options"], hidden=sorted(s["hidden"]), cut=s["cut"], detail=s["detail"], shine=s["shine"], glows=s["glows"], chains=s["chains"], textures=tex)
         if a.get("swing_from"):
             j["swing_from"] = os.path.join(d, a["swing_from"])
         mark = {k: v for k, v in j.items() if k not in ("vrm", "skeleton", "name", "swing_from")} | dict(files=a.get("marks", {}), swing=bool(a.get("swing_from")), engine=ENGINE)
@@ -221,6 +236,9 @@ class Library:
         if isinstance(new.get("shine"), dict):
             mats = {str(m["index"]) for m in a["info"]["materials"]}
             s["shine"] = {str(k): v for k, v in new["shine"].items() if str(k) in mats and v in SHINE and v != "normal"}
+        if isinstance(new.get("glows"), dict):
+            mats = {str(m["index"]) for m in a["info"]["materials"]}
+            s["glows"] = {str(k): g for k, v in new["glows"].items() if str(k) in mats and (g := glow_value(v))}
         if isinstance(new.get("chains"), dict):
             known = {c["id"] for c in a["info"]["chains"]}
             s["chains"] = {}
@@ -629,6 +647,12 @@ class Handler(BaseHTTPRequestHandler):
                     raise Bad("The game folder wasn't found.")
                 r = i.undo(d["target"])
             return dict(result=r, **state())
+        if path == "/api/updates":  # without the lock: a slow network must not hold up the rest
+            try:
+                m = avatar_mod().status()
+            except OSError:
+                m = {}
+            return updates.Updates(lib.config, lib.save_config).look(VERSION, m, d.get("now") is True)
         if path in ("/api/mod/update", "/api/mod/undo"):
             with lock:
                 m = avatar_mod()
@@ -647,6 +671,10 @@ class Handler(BaseHTTPRequestHandler):
                 lib.config["blender"] = os.path.normpath(b)
             if isinstance(d.get("advanced"), bool):
                 lib.config["advanced"] = d["advanced"]
+            if isinstance(d.get("check_updates"), bool):
+                lib.config["check_updates"] = d["check_updates"]
+            if updates.number(d.get("skip_update")):
+                lib.config["skip_update"] = d["skip_update"]
             lib.save_config()
             return state()
         raise Bad("Unknown request.")
@@ -707,7 +735,7 @@ def state():
         m = avatar_mod().status()
     except OSError:
         m = dict(found=False, version=None, can=[], new=None, undo=False)
-    return dict(avatars=lib.list(), job=conv.state, game=game_status(), mod=m, blender=runner.find_blender(lib.config.get("blender")), version=VERSION, library=LIB, advanced=bool(lib.config.get("advanced")),
+    return dict(avatars=lib.list(), job=conv.state, game=game_status(), mod=m, blender=runner.find_blender(lib.config.get("blender")), version=VERSION, library=LIB, advanced=bool(lib.config.get("advanced")), check_updates=lib.config.get("check_updates", True) is not False,
                 defaults=DEFAULTS["options"], ranges={k: v[1] for k, v in OPTIONS.items() if isinstance(v[1], tuple) and not isinstance(v[1][0], str)})
 
 

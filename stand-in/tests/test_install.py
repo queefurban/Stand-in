@@ -148,6 +148,8 @@ with tempfile.TemporaryDirectory(prefix="standin-test-") as root:
     refused("mod: nothing left to undo", M.undo, "no earlier mod")
     write(dll, new.replace(mod.MARKS["hips"], b""))
     ok("mod: says that hips and tail shrink in a crouch with an older one", M.fits(build, "full") == (None, [mod.WORDS["hips"]]))
+    write(dll, new.replace(mod.MARKS["chest"], b""))
+    ok("mod: says that Jason's chest gets narrow with an older one", M.fits(build, "full") == (None, [mod.WORDS["chest"]]))
     part = new.replace(mod.MARKS["cloth"], b"")
     write(dll, part)
     ok("mod: says what an older one leaves out", M.fits(build, "full") == (None, [mod.WORDS["cloth"]]))

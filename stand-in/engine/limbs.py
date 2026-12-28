@@ -51,6 +51,58 @@ def stretch(arm, meshes, limbs, L, log):
     return most
 
 
+def soles(arm, meshes, foot):
+    """The lowest point of a foot (world height), without stray points; None when nothing hangs on it."""
+    own = {foot} | {b.name for b in arm.data.bones[foot].children_recursive}
+    zs = []
+    for m in meshes:
+        names, mw = {g.index: g.name for g in m.vertex_groups}, m.matrix_world
+        for v in m.data.vertices:
+            tot = sum(g.weight for g in v.groups)
+            if tot > 0 and sum(g.weight for g in v.groups if names.get(g.group) in own) > 0.5 * tot:
+                zs.append((mw @ v.co).z)
+    zs.sort()
+    return zs[len(zs) // 200] if len(zs) >= 8 else None
+
+
+def legs(arm, meshes, sides, L, how, log):
+    """Knees onto the game's knees, feet over the game's with the soles on the ground. The game bends the legs at its own
+    knees, so a knee that sits higher or lower than those breaks open; animal legs often have a short thigh and a long rest.
+    The change grows evenly from the hip to the knee and from there to the foot; feet move as a whole.
+    sides: {"L": (thigh, calf, foot) bones}; how: auto, on or off. Returns (largest change in m, how far off it was)."""
+    bones, plans, off = arm.data.bones, {}, 0.0
+    for s, (a, b, c) in sides.items():
+        A, B, C = (arm.matrix_world @ bones[n].head_local for n in (a, b, c))
+        if min((B - A).length, (C - B).length) < 1e-3:
+            continue
+        ground, low = L[f"PH_{s}_Foot"].z, soles(arm, meshes, c)
+        G = L[f"SKEL_{s}_Foot"]
+        to = Vector((G.x, G.y, C.z + (ground - low) if low is not None else G.z))
+        k, f = L[f"SKEL_{s}_Calf"] - B, to - C
+        off = max(off, k.length, abs(f.z), 0.5 * f.length)
+        end = {c} | {x.name for x in bones[c].children_recursive}
+        shin = ({b} | {x.name for x in bones[b].children_recursive}) - end
+        top = ({a} | {x.name for x in bones[a].children_recursive}) - end - shin
+        plans[s] = (A, B, B - A, C - B, k, f, top, shin, end)
+        log(f"{'left' if s == 'L' else 'right'} leg: knee {k.length * 100:.1f} cm from the game's ({k.z * 100:+.1f} up), sole {0 if low is None else (low - ground) * 100:+.1f} cm over the ground")
+    if not plans or how == "off" or (how == "auto" and off < 0.02):
+        return 0.0, off
+    part = {n: (s, z) for s, pl in plans.items() for z in (6, 7, 8) for n in pl[z]}
+    share = lambda p, o, d: min(max((p - o).dot(d) / d.length_squared, 0.0), 1.0)
+
+    def shift(bone, p):
+        if bone not in part:
+            return None
+        s, z = part[bone]
+        A, B, u, v, k, f = plans[s][:6]
+        if z == 6:
+            return k * share(p, A, u)
+        return k + (f - k) * share(p, B, v) if z == 7 else f
+
+    move(arm, meshes, shift)
+    return max(max(pl[4].length, pl[5].length) for pl in plans.values()), off
+
+
 def move(arm, meshes, shift):
     """Moves skin and bones by shift(bone, place), which gives a vector or None. Skin goes by its shares of the bones."""
     for m in meshes:

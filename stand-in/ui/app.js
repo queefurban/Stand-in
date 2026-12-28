@@ -49,7 +49,7 @@ try {
   stage = new Stage($('#view'), guard(onPick));
 } catch {
   toast('This window can\'t draw 3D here. Converting and installing still work.', true);
-  stage = { show: async () => true, clear() {}, set() {}, apply() {}, light() {}, mark() {}, picture: async () => {}, snapshot: async () => null, hidden: new Set(), cut: {} };
+  stage = { show: async () => true, clear() {}, set() {}, apply() {}, light() {}, mark() {}, picture: async () => {}, glow() {}, snapshot: async () => null, hidden: new Set(), cut: {} };
 }
 
 // ---------------------------------------------------------------- the library
@@ -102,6 +102,9 @@ const add = guard(async (f) => {
 
 // ---------------------------------------------------------------- one avatar
 async function open(id) {
+  waiting.clear();
+  maps = [];
+  pickGlow(false);
   busy('Opening');
   unpick();
   A = await call(`/api/avatar/${id}`);
@@ -138,6 +141,7 @@ async function loadModel(keepView) {
   if (show === 'source') {
     if (!await stage.show(file('preview.glb'), { kind: 'source', keepView })) return;
     for (const [m, slots] of Object.entries(A.textures)) for (const [slot, f] of Object.entries(slots)) await stage.picture(+m, slot, file(`textures/${f}`));
+    for (const [m, g] of Object.entries(A.settings.glows)) stage.glow(+m, g);
     const entry = S.avatars.find((x) => x.id === id);
     if (entry && !entry.thumb) {
       const pic = await stage.snapshot();
@@ -187,7 +191,7 @@ function drawPanel() {
   $('#by').textContent = by + (i.license.modify === 'prohibited' ? '. Its license doesn\'t allow changes, so convert it only if it\'s yours or you have permission.' : i.license.redistribute ? '' : '. Not for passing on to others.');
   const swing = Object.entries(f.swing).map(([k, n]) => `${k} (${n})`).join(', ');
   const rows = { Legs: LEGS[f.legs] || f.legs, Swinging: swing || 'Nothing in the file. Made up from the bone names if possible.', Eyes: f.eyes === 2 ? 'Move' : 'No eye bones', Blinking: f.blink ? 'Yes' : 'No blink shape',
-    Mouth: { bone: 'Opens with the jaw bone', shape: 'Opens with the "aa" shape', none: 'Stays closed' }[f.jaw], Glow: f.glow ? 'Glow pictures in the file' : 'None in the file. Add your own below.', Normals: f.normals ? 'Normal maps in the file' : 'None in the file. Add your own below.' };
+    Mouth: { bone: 'Opens with the jaw bone', shape: 'Opens with the "aa" shape', none: 'Stays closed' }[f.jaw], Glow: f.glow ? 'Emission maps in the file' : 'No emission map in use. Add one under Glow.', Normals: f.normals ? 'Normal maps in the file' : 'None in the file. Add your own below.' };
   $('#found').replaceChildren(...Object.entries(rows).flatMap(([k, v]) => [make('dt', { textContent: k }), make('dd', { textContent: v })]));
   const k = kinds(), o = s.options, moves = [o.springs && k.has('tail') && 'tail', o.springs && k.has('ears') && 'ears', o.springs && k.has('hair') && 'hair or cloth', o.springs && (f.wings || k.has('wings')) && 'wings',
     o.face && f.face?.length > 3 && 'face', o.eyes && f.eyes === 2 && 'eyes', o.jaw && f.jaw !== 'none' && 'mouth'].filter(Boolean);
@@ -247,9 +251,102 @@ function saveCut() {
   save({ cut: A.settings.cut });
 }
 
+// ---------------------------------------------------------------- what glows
+let glowPicking = false;
+const matName = (i) => A.info.materials.find((m) => m.index === +i)?.name || 'Material';
+const inInfo = (i) => A.info.materials.find((m) => m.index === +i) || {};
+const glowsBySelf = (i) => !!(A.textures[i]?.glow || inInfo(i).glow), inFile = (i) => glowsBySelf(i) || !!inInfo(i).glow_map;
+function setGlow(i, g, later) {
+  if (g) A.settings.glows[i] = g; else delete A.settings.glows[i];
+  if (show === 'source') stage.glow(+i, g || null);
+  const send = () => ({ glows: A.settings.glows });
+  if (later) saveSoon(send); else { clearTimeout(slow); save(send()); }
+}
+function setNight(on) { const b = document.querySelector('[data-tool="night"]'); if (on && b.getAttribute('aria-pressed') !== 'true') b.click(); }
+function pickGlow(on) {
+  glowPicking = on;
+  $('#glowPick').setAttribute('aria-pressed', on);
+  $('#glowPick').textContent = on ? 'Now click a marking on the avatar' : 'Click what should glow';
+  $('#stage').classList.toggle('picking', on);
+}
+function drawGlow() {
+  drawMaps();
+  const g = A.settings.glows, ids = A.info.materials.map((m) => m.index).filter((i) => g[i] || inFile(i) || waiting.has(i));
+  $('#glowText').textContent = ids.some((i) => inFile(i) && !glowsBySelf(i) && !g[i]) ? 'This VRM has an emission map that is switched off. To use it, choose "Emission map in the file".' : ids.some((i) => !waiting.has(i)) ? 'Night shows it best.' : 'This VRM has no emission map in it, exports often lose it. Add the map here, or click a marking on the avatar and everything in that colour glows.';
+  $('#glows').replaceChildren(...ids.map((i) => {
+    const s = g[i] || { how: glowsBySelf(i) ? 'file' : 'off', power: 1 }, words = [inFile(i) && ['file', A.textures[i]?.glow ? 'Your emission map' : inInfo(i).glow_map ? 'Emission map in the file' : 'As in the file'], s.colors && ['color', 'Only these colours'], ['off', inFile(i) || s.how !== 'off' ? 'No glow' : 'No map yet'], ['all', 'All of it']].filter(Boolean);
+    const how = make('select', {}, ...words.map(([v, t]) => make('option', { value: v, textContent: t, selected: s.how === v })));
+    how.setAttribute('aria-label', `How ${matName(i)} glows`);
+    how.onchange = () => { if (how.value === 'all' && !(s.how === 'all')) s.power = Math.min(s.power, 0.4); setGlow(i, how.value === 'off' && !glowsBySelf(i) ? null : { ...s, how: how.value }); if (how.value !== 'off') setNight(true); drawGlow(); };
+    const slider = (k, name, lo) => {
+      const r = make('input', { type: 'range', min: lo, max: 1, step: 0.05, value: s[k] }), out = make('output', { textContent: pct(s[k]) });
+      r.setAttribute('aria-label', `${name} of ${matName(i)}`);
+      r.oninput = () => { s[k] = +r.value; out.textContent = pct(s[k]); setGlow(i, { ...s }, true); };
+      return make('label', {}, make('span', { textContent: name }), r, out);
+    };
+    const dots = s.how === 'color' ? make('div', { className: 'dots' }, ...s.colors.map((c) => {
+      const b = make('button', { title: 'Take this colour off again' });
+      b.setAttribute('aria-label', `Take the colour ${c} off again`);
+      b.style.background = c;
+      b.onclick = () => { const left = s.colors.filter((x) => x !== c); setGlow(i, left.length ? { ...s, colors: left } : null); drawGlow(); };
+      return b;
+    })) : null;
+    const own = !!A.textures[i]?.glow, pic = make('button', { className: 'plain', textContent: own ? 'Take my emission map off' : inInfo(i).glow_map ? 'Use another emission map' : 'Add emission map', title: 'Black, with only the glowing places painted in. In Unity it is the Emission Map, often called …_Emission.png.' });
+    pic.onclick = guard(async () => { if (own) await dropPicture(i, 'glow'); else { slotFor = [i, 'glow']; $('#pickTex').click(); } });
+    return make('li', {}, make('div', { className: 'm' }, make('span', { textContent: matName(i), title: matName(i) }), dots, how), pic, s.how === 'off' ? null : slider('power', 'Brightness', 0.05), s.how === 'color' ? slider('range', 'Similar colours', 0.05) : null);
+  }));
+  const rest = A.info.materials.filter((m) => !ids.includes(m.index));
+  $('#glowAdd').hidden = !rest.length;
+  $('#glowAdd').replaceChildren(make('option', { value: '', textContent: 'Or choose a material and its map' }), ...rest.map((m) => make('option', { value: m.index, textContent: m.name })));
+}
+// Emission maps from the PC: the material is guessed from the file's name, the person confirms.
+let maps = [];
+const waiting = new Set();  // chosen from the list, no emission map yet: nothing glows until there is one
+const plain = (n) => n.toLowerCase().replace(/\.(png|jpe?g)$/, '').replace(/emission|emissive|emiss|emit|glow|material|texture|map|matt?(?![a-z])|vrc/g, '').replace(/[^\p{L}\p{N}]/gu, '');
+function alike(a, b) { let best = 0; for (let i = 0; i < a.length; i++) for (let j = i + best + 1; j <= a.length && b.includes(a.slice(i, j)); j++) best = j - i; return best; }
+function matFor(name) {
+  const l = A.info.materials, f = plain(name), s = l.map((m) => { const n = plain(m.name), k = alike(f, n), raw = alike(name.toLowerCase(), m.name.toLowerCase()) / 1000; return k >= Math.min(3, n.length || 9) ? k / Math.max(f.length, n.length) + raw : 0; }), top = Math.max(...s);
+  return l.length === 1 ? l[0].index : top > 0.3 && s.filter((x) => x === top).length === 1 ? l[s.indexOf(top)].index : '';
+}
+function drawMaps() {
+  $('#glowFiles').replaceChildren(...maps.map((e) => {
+    const to = make('select', {}, make('option', { value: '', textContent: 'For which material?' }), ...A.info.materials.map((m) => make('option', { value: m.index, textContent: m.name, selected: m.index === e.mat })));
+    to.setAttribute('aria-label', `Material for ${e.file.name}`);
+    const use = make('button', { textContent: 'Use', disabled: e.mat === '' }), no = make('button', { textContent: 'Cancel' });
+    to.onchange = () => { e.mat = to.value === '' ? '' : +to.value; use.disabled = e.mat === ''; };
+    use.onclick = guard(async () => { await usePicture(e.file, e.mat, 'glow'); maps = maps.filter((x) => x !== e); drawMaps(); });
+    no.onclick = () => { maps = maps.filter((x) => x !== e); drawMaps(); };
+    return make('li', {}, make('div', { className: 'm' }, make('span', { textContent: e.file.name, title: e.file.name })), make('div', { className: 'row' }, to, use, no));
+  }));
+}
+$('#glowMap').onclick = () => $('#pickMap').click();
+$('#pickMap').onchange = (e) => { maps.push(...[...e.target.files].map((file) => ({ file, mat: matFor(file.name) }))); e.target.value = ''; drawMaps(); };
+$('#glowAdd').onchange = (e) => { if (!e.target.value) return; const i = +e.target.value; waiting.add(i); drawGlow(); slotFor = [i, 'glow']; $('#pickTex').click(); };
+$('#glowPick').onclick = guard(async () => {
+  if (!glowPicking && show !== 'source') { show = 'source'; unpick(); await load(true); }
+  pickGlow(!glowPicking);
+});
+function glowAt(p) {
+  if (!p) return;
+  pickGlow(false);
+  if (!p.color) { toast(`${matName(p.mat)} has no picture, so it can only glow as a whole.`); return; }
+  const s = A.settings.glows[p.mat];
+  setGlow(p.mat, { how: 'color', power: s?.how === 'color' ? s.power : 1, range: s?.range ?? 0.35, colors: [...(s?.how === 'color' ? s.colors : []).filter((c) => c !== p.color), p.color].slice(-6) });
+  setNight(true);
+  drawGlow();
+}
+
 const SHINE = [['matte', 'Matte'], ['normal', 'Normal shine'], ['satin', 'Satin'], ['shiny', 'Shiny'], ['wet', 'Wet']];
 const SLOTS = { color: 'Colour', normal: 'Normal', glow: 'Glow' };
 let slotFor = null;
+async function dropPicture(m, slot) {
+  A = await call(`/api/avatar/${A.id}/texture?material=${m}&slot=${slot}`, '', true);
+  if (slot === 'glow' && A.settings.glows[m]?.how === 'file') setGlow(m, null);
+  drawMats();
+  drawGlow();
+  drawFooter();
+  await load(true);
+}
 function drawMats() {
   $('#mats').replaceChildren(...A.info.materials.map((m) => {
     const own = A.textures[m.index] || {};
@@ -260,7 +357,7 @@ function drawMats() {
       const b = make('button', { textContent: own[k] ? `${label}: yours` : m[k] ? `${label}: in file` : label, className: own[k] ? 'own' : m[k] ? 'file' : '' });
       b.title = own[k] ? 'Click to take your picture off again' : 'Click to choose a picture';
       b.onclick = guard(async () => {
-        if (own[k]) { A = await call(`/api/avatar/${A.id}/texture?material=${m.index}&slot=${k}`, '', true); drawMats(); drawFooter(); await load(true); return; }
+        if (own[k]) return dropPicture(m.index, k);
         slotFor = [m.index, k];
         $('#pickTex').click();
       });
@@ -287,7 +384,7 @@ const GROUPS = [
     on('packed', 'Pack the textures', 'Smaller files that load faster.'), on('hide_covered', 'Take out skin under clothes', 'Leaves more triangles for what you can see.')] },
   { name: 'Body and hands', rows: () => [
     on('arms', 'Arms as long as the game\'s', 'So hands meet wheels, guns and door handles.'),
-    pickOne('legs', 'Leg length', [['auto', 'Only if far off'], ['on', 'Match the game\'s'], ['off', 'Keep as they are']]),
+    pickOne('legs', 'Knees and feet', [['auto', 'Fit to the game if needed'], ['on', 'Always fit'], ['off', 'Keep as they are']]),
     slide('shoulders', 'Shoulders', 5, (v) => `${v}%`, 'How far they move to the game\'s. Raise it if arms tear away from the body.', { auto: 50 }),
     on('hand_fit', 'Move the hands to where the game holds things'),
     A.settings.options.hand_fit && slide('palm', 'Palm room', 0.25, (v) => `${v} cm`, 'Raise it if a phone or gun sinks into the hand, lower it if there is a gap.', { auto: 2.5 }),
@@ -323,7 +420,6 @@ const QUICK = [
   () => kinds().has('tail') && slide('tail_angle', 'Tail height', 1, deg),
   () => kinds().has('ears') && slide('ear_angle', 'Ears forward', 1, deg),
   () => (A.info.found.wings || kinds().has('wings')) && slide('wing_spread', 'Wings open', 1, deg),
-  () => A.info.found.glow && on('glow', 'Markings glow'),
 ];
 // What people see in the game -> where the setting for it is: [what, group, setting, only when].
 const has = (k) => () => kinds().has(k), wings = () => A.info.found.wings || kinds().has('wings');
@@ -338,6 +434,7 @@ const LOOKS = [
   ['The arms tear away from the body', 'Body and hands', 'shoulders'],
   ['Elbows, knees or the waist bend badly', 'Body and hands', 'joints'],
   ['Something swings that shouldn\'t, or doesn\'t swing', 'Hair and swinging parts', 'springs'],
+  ['Something should glow, but doesn\'t', 'glow', null],
   ['The face moves too much or too little', 'Face', 'face_strength', () => A.settings.options.face],
   ['It looks blocky', 'Detail', 'detail_level'],
   ['The game runs slower', 'Detail', 'detail_level'],
@@ -386,9 +483,15 @@ function drawOpts() {
       $('#parts').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       return;
     }
+    if (l?.[1] === 'glow') {
+      answer.textContent = A.settings.options.glow ? 'Set it under Glow, right below. Then press Convert and Install.' : 'Glowing markings are turned off under Advanced settings, Textures.';
+      answer.hidden = false;
+      return;
+    }
     if (l && l[1]) return lookFor(l[1], l[2]);
     if (l) { answer.textContent = await whatHappened(); answer.hidden = false; }
   });
+  drawGlow();
   $('#quick').replaceChildren(...quick.map((r) => row(r, o, set)), make('label', { className: 'looks' }, make('span', { textContent: 'Something looks wrong in the game?' }), pick), answer);
   const front = new Set(quick.map((r) => r.k)), rest = Object.keys(S.defaults).filter((k) => changed(k) && !front.has(k)).length + Object.keys(A.settings.chains).length + Object.keys(A.settings.shine).length + Object.keys(A.textures).length;
   $('#more em').textContent = rest ? `${rest} changed` : '';
@@ -536,6 +639,7 @@ function tools() {
 }
 
 async function onPick(p) {
+  if (glowPicking) return glowAt(p);
   unpick();
   if (!p || !A || p.part == null) return;
   const id = A.id, r = await call(`/api/avatar/${id}/piece`, { part: p.part, triangle: p.triangle });
@@ -580,18 +684,21 @@ document.querySelectorAll('[data-tool]').forEach((b) => {
 $('#pickTex').onchange = guard(async (e) => {
   const f = e.target.files[0], [m, slot] = slotFor || [];
   e.target.value = '';
-  if (!f) return;
+  if (f) await usePicture(f, m, slot);
+});
+async function usePicture(f, m, slot) {
   busy('Adding the picture');
   A = await call(`/api/avatar/${A.id}/texture?material=${m}&slot=${slot}`, f, true);
   drawMats();
-  drawFooter();
   if (show === 'source') await stage.picture(m, slot, file(`textures/${A.textures[m][slot]}`));
+  if (slot === 'glow') { waiting.delete(+m); setGlow(m, null); setNight(true); drawGlow(); }
+  drawFooter();
   busy(null);
-});
+}
 $('#swingPick').onclick = () => $('#pickSwing').click();
 $('#pickSwing').onchange = guard(async (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; busy('Reading the second VRM'); A = await call(`/api/avatar/${A.id}/swing`, f, true); drawPanel(); busy(null); });
 $('#swingDrop').onclick = guard(async () => { A = await call(`/api/avatar/${A.id}/swing`, '', true); drawPanel(); });
-$('#convert').onclick = guard(async () => { clearTimeout(slow); await save({ detail: A.settings.detail, options: A.settings.options, chains: A.settings.chains, shine: A.settings.shine }); take(await call(`/api/avatar/${A.id}/convert`, { target: A.settings.target })); });
+$('#convert').onclick = guard(async () => { clearTimeout(slow); await save({ detail: A.settings.detail, options: A.settings.options, chains: A.settings.chains, shine: A.settings.shine, glows: A.settings.glows }); take(await call(`/api/avatar/${A.id}/convert`, { target: A.settings.target })); });
 $('#stop').onclick = guard(() => call('/api/stop', {}));
 $('#install').onclick = guard(async () => {
   const t = A.settings.target, now = called(S.game.targets[t].file), first = now === 'the original';
@@ -630,9 +737,35 @@ function drawMod() {
   if (m.new) box.append(act('update', `Update to ${m.new}`, 'Update the avatar mod?', 'Close the game first. The installed mod file is backed up, so you can go back to it here.', 'Update'));
   if (m.undo) box.append(act('undo', 'Go back to the earlier mod', 'Go back to the earlier mod?', 'The mod file from before the last update is put back. Your avatars stay.', 'Go back'));
 }
-$('#openSettings').onclick = () => { drawMod(); $('#setGame').value = S.game.folder || ''; $('#setBlender').value = S.blender || ''; $('#setError').textContent = ''; $('#settings').showModal(); };
+// ---------------------------------------------------------------- updates
+const link = (text, url) => make('a', { textContent: text, href: /^https:\/\/github\.com\//.test(url) ? url : '#', target: '_blank', rel: 'noopener' });
+function updateWords(u) {
+  if (u.app) return `Stand-In ${u.app.version} is out${u.app.test ? ' (test version)' : ''}, you have ${S.version}. ${u.mod ? 'There is a newer avatar mod in it too.' : u.same_mod ? 'The avatar mod in it is the one you have.' : 'The avatar mod comes with it.'}`;
+  if (u.mod) return `Your avatar mod is older than the one in Stand-In ${u.mod.version}. Close the game and start "1 Install the avatar mod" from that download.`;
+  return '';
+}
+function drawUpdate(u) {
+  const box = $('#update'), r = u.app || u.mod;
+  box.hidden = !r || u.skipped === r.version;
+  if (box.hidden) return;
+  const no = make('button', { className: 'plain', textContent: 'Not this one' });
+  no.onclick = guard(async () => { await call('/api/config', { skip_update: r.version }); box.hidden = true; });
+  box.replaceChildren(make('span', { textContent: `${updateWords(u)} ${(r.news || []).slice(0, 1).join('')}` }), link('Get it', r.url), no);
+}
+$('#lookNow').onclick = async () => {
+  const t = $('#updateText');
+  t.textContent = 'Looking…';
+  try {
+    const u = await call('/api/updates', { now: true }), r = u.app || u.mod;
+    if (u.error) t.replaceChildren(u.error + ' ', link('Releases', u.page));
+    else if (r) t.replaceChildren(updateWords(u) + ' ', link('Get it', r.url));
+    else t.textContent = `Stand-In ${S.version} is the newest one. ${S.mod.found ? 'No newer avatar mod was found either.' : ''}`;
+    if (!u.error) drawUpdate(u);
+  } catch (e) { t.textContent = e.message; }
+};
+$('#openSettings').onclick = () => { drawMod(); $('#setUpdates').checked = S.check_updates; $('#updateText').textContent = ''; $('#setGame').value = S.game.folder || ''; $('#setBlender').value = S.blender || ''; $('#setError').textContent = ''; $('#settings').showModal(); };
 $('#setSave').onclick = async () => {
-  try { take(await call('/api/config', { game: $('#setGame').value, blender: $('#setBlender').value })); $('#settings').close(); } catch (e) { $('#setError').textContent = e.message; }
+  try { take(await call('/api/config', { game: $('#setGame').value, blender: $('#setBlender').value, check_updates: $('#setUpdates').checked })); $('#settings').close(); } catch (e) { $('#setError').textContent = e.message; }
 };
 let drag = 0;
 addEventListener('dragenter', (e) => { e.preventDefault(); drag++; $('#stage').classList.add('drop'); });
@@ -662,4 +795,4 @@ news.onerror = () => { if (!lost) toast('Stand-In has stopped. Close this window
 setInterval(() => { if (A && S.game.blocked && !document.hidden) refresh().catch(() => {}); }, 5000);
 
 $('main').classList.add('bare');
-guard(refresh)();
+guard(async () => { await refresh(); if (S.check_updates) call('/api/updates', {}).then(drawUpdate).catch(() => {}); })();

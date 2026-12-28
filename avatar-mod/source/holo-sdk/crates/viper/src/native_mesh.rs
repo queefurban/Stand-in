@@ -4797,7 +4797,7 @@ impl NativePedMeshSwap {
             // twist: joints of ours that ride a forearm keep to its slot and cost; the slot of the game's own turning bone comes last (below).
             let rolls = roll_joints(asset, nj);
             let mut far_known = false;
-            let far_before = (Some(ci) == face_ci && NATIVE_FAR_COPY.load(core::sync::atomic::Ordering::Relaxed)
+            let mut far_before = (Some(ci) == face_ci && NATIVE_FAR_COPY.load(core::sync::atomic::Ordering::Relaxed)
                 && NATIVE_PRIVATE.load(core::sync::atomic::Ordering::Relaxed))
                 .then(|| (c.map.clone(), pal.clone(), changed.len()));
             if Some(ci) == face_ci && NATIVE_FAR_SAFE.load(core::sync::atomic::Ordering::Relaxed) {
@@ -4847,6 +4847,32 @@ impl NativePedMeshSwap {
                         }
                         changed.push(j);
                         crate::log!("native_mesh: comp[{}] {name}: slot {k} -> far-safe slot {q} (bone {:#x} in both lists, rests {d:.3} m, {a:.0} deg away; {}) (native_far_safe)", c.idx, orig_pal[q], if point { "near: the real bone" } else { "keeps its own bone" });
+                    }
+                }
+            }
+            // chest: see chest_slot. Near and far take that slot, with the slot's own bone.
+            if far_known && far_before.is_some() {
+                let entry = entries_ptr + c.idx * nm::COMP_ENTRY_STRIDE;
+                let ids: Vec<u32> = joint_ids.iter().filter_map(|x| *x).collect();
+                if let Some(j) = (0..nj).find(|&j| recognised.get(j).copied().unwrap_or(false) && asset.joint_names.get(j).is_some_and(|n| n.eq_ignore_ascii_case("Spine3"))) {
+                    let k = c.map[j] as usize;
+                    if let (Some(far), Some(Some(id))) = (far_list(entry, &orig_pal, &ids), joint_ids.get(j).copied()) {
+                        let bone = |q: usize| skeleton_bone_index(skel, orig_pal[q]).map(|i| i as usize);
+                        let spot = |q: usize| fit(orig_pal[q], id).is_some_and(|(d, a)| d <= 0.001 && a <= 0.5);
+                        let q = skeleton_bone_index(skel, id).and_then(|t| chest_slot(k, &orig_pal, &far, t as usize, &parents, &bone, &spot));
+                        if let Some(q) = q {
+                            pal[k] = orig_pal[k];
+                            pal[q] = orig_pal[q];
+                            for o in 0..nj {
+                                if c.map[o] as usize == k {
+                                    c.map[o] = q as u16;
+                                }
+                            }
+                            if let Some((near, near_pal, _)) = far_before.as_mut() {
+                                chest_near(near, near_pal, &orig_pal, k, q);
+                            }
+                            crate::log!("native_mesh: comp[{}] Spine3: slot {k} -> slot {q} near and far (bone {:?} keeps its size, {:?} doesn't) (native_far_safe)", c.idx, bone(q), bone(k));
+                        }
                     }
                 }
             }
@@ -16380,6 +16406,25 @@ fn hips_slot(old: usize, orig: &[u32], pal: &[u32], far: &[u32], busy: &[usize],
     let same_far = |k: usize| far.is_empty() || far.contains(&pelvis) || far.get(k) == Some(&orig[k]);
     let steady = |k: usize| bone(k).is_some_and(|b| HIPS_STEADY.iter().any(|&(x, p)| x == b && parents.get(b).copied().flatten() == Some(p)));
     (0..orig.len()).find(|&k| free(k) && steady(k) && same_far(k)).or_else(|| free(old).then_some(old))
+}
+
+/// 12-28: Jason's helper bone that rests on the chest joint and keeps its size (bone, its parent, a child of SKEL_Spine3).
+const CHEST_STEADY: (usize, usize) = (497, 482);
+
+/// The slot that carries the chest on the far copy, if it isn't the one in use: that helper's, when both lists name it there.
+fn chest_slot(old: usize, orig: &[u32], far: &[u32], t: usize, parents: &[Option<usize>], bone: &dyn Fn(usize) -> Option<usize>, spot: &dyn Fn(usize) -> bool) -> Option<usize> {
+    let up = |x: usize| parents.get(x).copied().flatten();
+    if old >= orig.len() || up(CHEST_STEADY.0) != Some(CHEST_STEADY.1) || up(CHEST_STEADY.1) != Some(t) {
+        return None;
+    }
+    (0..orig.len()).find(|&q| bone(q) == Some(CHEST_STEADY.0) && far.get(q) == Some(&orig[q]) && spot(q)).filter(|&q| q != old)
+}
+
+/// The near copy's part of it: everything on slot `old` goes to `new`, and both slots carry their own bones again.
+fn chest_near(map: &mut [u16], pal: &mut [u32], orig: &[u32], old: usize, new: usize) {
+    map.iter_mut().filter(|m| **m as usize == old).for_each(|m| *m = new as u16);
+    pal[old] = orig[old];
+    pal[new] = orig[new];
 }
 
 /// 12-28: bones of Lucia that are known to stay with their joint (joint, bone, its parent, how far it rests from the joint in

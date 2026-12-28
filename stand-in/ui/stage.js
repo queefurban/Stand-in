@@ -77,6 +77,7 @@ export class Stage {
       if (!o.isMesh) return;
       o.geometry.dispose();
       for (const k of ['map', 'normalMap', 'emissiveMap']) o.material[k]?.dispose();
+      o.userData.glow0?.map?.dispose();
       o.material.dispose();
       o.skeleton?.dispose();
     });
@@ -174,7 +175,10 @@ export class Stage {
       if (o.userData.mat !== mat) continue;
       if (slot === 'color') { o.material.map = t; o.material.color.set(0xffffff); }
       if (slot === 'normal') o.material.normalMap = t;
-      if (slot === 'glow') { o.material.emissiveMap = t; o.material.emissive.set(0xffffff); }
+      if (slot === 'glow') {
+        o.material.emissiveMap = t; o.material.emissive.set(0xffffff);
+        o.userData.glow0 = { map: t, color: new THREE.Color(1, 1, 1) };
+      }
       o.material.needsUpdate = true;
     }
     this.apply();
@@ -235,6 +239,60 @@ export class Stage {
     this.draw();
   }
 
+  // The colour picture of a material as pixels. At most 1024 wide, that is enough to look at.
+  pixels(o) {
+    const im = o.material.map?.image;
+    if (!im) return null;
+    if (o.userData.pix?.from !== im) {
+      const k = Math.min(1, 1024 / Math.max(im.width, im.height)), c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(im.width * k)); c.height = Math.max(1, Math.round(im.height * k));
+      const g = c.getContext('2d', { willReadFrequently: true });
+      g.drawImage(im, 0, 0, c.width, c.height);
+      const same = this.meshes.find((x) => x.userData.pix?.from === im);
+      o.userData.pix = same ? same.userData.pix : { from: im, w: c.width, h: c.height, d: g.getImageData(0, 0, c.width, c.height).data };
+    }
+    return o.userData.pix;
+  }
+
+  // Shows how a material glows: { how, power, colors, range }, or null for the way it is in the file. engine/atlas.py has the same sum.
+  glow(mat, s) {
+    for (const o of this.kind === 'source' ? this.meshes : []) {
+      if (o.userData.mat !== mat) continue;
+      const m = o.material, u = o.userData;
+      u.glow0 ||= { map: m.emissiveMap, color: m.emissive.clone() };
+      if (u.glowMap) { u.glowMap.dispose(); u.glowMap = null; }
+      m.emissiveMap = u.glow0.map; m.emissive.copy(u.glow0.color);
+      if (s?.how === 'off') m.emissive.set(0);
+      else if (s?.how === 'file' && m.emissiveMap && !m.emissive.getHex()) m.emissive.set(0xffffff);  // switched off in the file
+      else if (s?.how === 'all') { m.emissiveMap = m.map; m.emissive.copy(m.map ? new THREE.Color(1, 1, 1) : m.color); }
+      else if (s?.how === 'color') {
+        const p = this.pixels(o);
+        m.emissive.set(p ? 0xffffff : 0);
+        if (p) {
+          const c = document.createElement('canvas'), out = new ImageData(p.w, p.h), far = Math.max(0.02, 0.4 * s.range);
+          const tone = (r, g, b) => [0.3 * (r * 0.299 + g * 0.587 + b * 0.114) / 255, (b - g) / 510, (r - g) / 510];
+          const want = s.colors.map((x) => tone(...[1, 3, 5].map((k) => parseInt(x.slice(k, k + 2), 16))));
+          for (let i = 0; i < p.d.length; i += 4) {
+            const a = tone(p.d[i], p.d[i + 1], p.d[i + 2]);
+            let w = 0;
+            for (const b of want) w = Math.max(w, ease((far - Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])) / (far * 0.35)));
+            for (let k = 0; k < 3; k++) out.data[i + k] = p.d[i + k] * w ** 0.45;
+            out.data[i + 3] = 255;
+          }
+          c.width = p.w; c.height = p.h;
+          c.getContext('2d').putImageData(out, 0, 0);
+          const t = new THREE.CanvasTexture(c);
+          t.flipY = false; t.colorSpace = THREE.SRGBColorSpace;
+          t.wrapS = m.map.wrapS; t.wrapT = m.map.wrapT; t.offset.copy(m.map.offset); t.repeat.copy(m.map.repeat); t.rotation = m.map.rotation; t.channel = m.map.channel;
+          m.emissiveMap = u.glowMap = t;
+        }
+      }
+      if (s?.power != null) m.emissive.multiplyScalar(s.power);
+      m.needsUpdate = true;
+    }
+    this.apply();
+  }
+
   light(part) { this.lit = part; if (this.kind === 'source') this.apply(); }
 
   pick(e) {
@@ -244,7 +302,18 @@ export class Stage {
     const hit = ray.intersectObjects(this.meshes.filter((o) => o.visible), false)[0];
     if (!hit) return null;
     const u = hit.object.userData;
-    return { part: u.part, triangle: u.at ? u.at[hit.faceIndex] : hit.faceIndex };
+    let color = null;
+    const p = hit.uv && this.pixels(hit.object);
+    if (p) {
+      const at = hit.object.material.map.transformUv(hit.uv.clone()), sum = [0, 0, 0];
+      const x = Math.min(p.w - 1, Math.floor(at.x * p.w)), y = Math.min(p.h - 1, Math.floor(at.y * p.h));
+      for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) {
+        const q = 4 * (Math.min(p.h - 1, Math.max(0, y + j)) * p.w + Math.min(p.w - 1, Math.max(0, x + i)));
+        for (let k = 0; k < 3; k++) sum[k] += p.d[q + k] / 9;
+      }
+      color = '#' + sum.map((c) => Math.round(c).toString(16).padStart(2, '0')).join('');
+    }
+    return { part: u.part, mat: u.mat, color, triangle: u.at ? u.at[hit.faceIndex] : hit.faceIndex };
   }
 
   // A plain walk, to see whether knees, hips and shoulders bend cleanly. The feet are placed first and the legs follow.

@@ -188,7 +188,7 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
 
 <h2 id="standin">Part 3: Turn your avatar into Jason or Lucia</h2>
 <ol class="steps">
-<li>Double-click <b>2 Open Stand-In</b>. It opens in a window of its own. Everything stays on your PC, nothing is uploaded.</li>
+<li>Double-click <b>2 Open Stand-In</b>. It opens in a window of its own. Everything stays on your PC, nothing is uploaded. When a newer version is out, a line at the top tells you (you can turn that off in Settings).</li>
 <li>Drag your <code>.vrm</code> file into the window, or press <b class="ui">Add a VRM</b>. <b>(1)</b></li>
 <li>Choose who your avatar replaces: <b class="ui">Jason</b> or <b class="ui">Lucia</b>. <b>(2)</b></li>
 <li>Look at the list <b>Show or hide</b> and untick what you don't want in the game, for example a second outfit.</li>
@@ -219,7 +219,8 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
 <li>Select the avatar, then choose <b>VRM1 &gt; Export VRM 1.0…</b> in the menu bar. Enter a name and an author, and export.</li>
 <li><b>Only if you changed body sliders</b> (blend shapes such as chest, hips or belly): a normal export forgets them. Tick <b class="ui">Freeze Mesh</b> and <b class="ui">Freeze Mesh Use Current Blend Shape Weight</b> on the export window's <b class="ui">ExportSettings</b> tab before you export.</li>
 </ol>
-<p>Hair, ears and tail will swing by themselves, you don't have to set that up. If glow or fine detail gets lost in the export, you can add those pictures again in Stand-In.</p>
+<p>Hair, ears and tail will swing by themselves, you don't have to set that up. If fine detail gets lost in the export, you can add those pictures again in Stand-In.</p>
+<p><b>Glowing markings (emission):</b> the export only keeps them from materials on Unity's <b>Standard</b> shader (with <b>Emission</b> ticked, the emission picture in and its colour white) or on <b>VRM10/MToon10</b>. With Poiyomi and other shaders the glow is left out. Either switch the materials on a copy of your avatar before you export, or set the glow in Stand-In under <b class="ui">Glow</b>: choose the material and add its emission picture, or click a marking and everything in that colour glows.</p>
 <p>Only use avatars that are yours, or whose license allows changes.</p>
 
 <h2 id="play">Part 4: See it in the game</h2>
@@ -303,7 +304,7 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
 <li><b>VIper:</b> open it and turn off the switch next to VODKA under <b>Your runtimes</b>. The game then starts without VIper and its mods.</li>
 </ol>
 
-<footer>Setup guide for the avatar mod, 2.0.4. VIper's part describes VIper Mod Manager 0.3.15.</footer>
+<footer>Setup guide for the avatar mod, 2.1.0. VIper's part describes VIper Mod Manager 0.3.15.</footer>
 </main>
 </body>
 </html>

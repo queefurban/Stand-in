@@ -334,7 +334,7 @@ def plan_hinge(a, at, s, name):
     curve = lambda c0, ho, hi: st((t - c0 + (hi + (ho - hi) * z)) / (2 * (hi + (ho - hi) * z)))
     was, best = cost(share), None
     for c0 in (-0.045, -0.03, -0.015, 0.0, 0.015):
-        for ho, hi in ((0.06, 0.08), (0.08, 0.10), (0.09, 0.12)):
+        for ho, hi in ((0.06, 0.08), (0.08, 0.10), (0.09, 0.12)) + (((0.08, 0.05),) if name == "Calf" else ()):  # a knee: round in front, a tight fold behind
             c = cost(curve(c0, ho, hi)[k])
             if best is None or c < best[0]:
                 best = (c, c0, ho, hi)
