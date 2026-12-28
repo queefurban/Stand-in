@@ -49,10 +49,13 @@ The guide has a list of what you might see and what to do. If that doesn't help,
 
 Tests: `stand-in/tests`. The first line of each file says how to start it.
 
+Made with AI. My part of this, the app and the changes to the mod, was vibe coded with Claude: I decided what it should do and tested it in the game, and the AI wrote the code. It has automated tests, but no experienced programmer has reviewed it. The mod builds on Model Replacement and VIper, which were written by other people.
+
 ## Licenses
 
 Stand-In is under GPL-3.0-or-later, see `LICENSE`.
 
 The avatar mod is a modified [Model Replacement](https://github.com/viper-mods/mod-model-replacement) (LGPL-2.1-or-later) with parts of [VIper](https://github.com/viper-community/viper) (GPL-3.0-or-later), and is passed on under GPL-3.0-or-later. It also builds on Holo Player Skin. The 3D view uses [three.js](https://threejs.org) (MIT), the mod's menu the DejaVu fonts.
+
 
 Not made by, or connected to, Rockstar Games, Take-Two, VODKA or the VIper team. Please don't report problems with this mod to them.
