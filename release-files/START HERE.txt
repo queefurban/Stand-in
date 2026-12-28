@@ -48,7 +48,8 @@ HAD AN EARLIER VERSION?
   3. Coming from 2.1.0? You're done. From an older one: start "2 Open Stand-In". Your
      avatars are in the list. Press Convert again, then Install again, for each one you use.
 
-  New in 2.1.1: in first person you no longer see the inside of your avatar's head.
+  New in 2.1.1: in first person you no longer see the inside of your avatar's head. And
+  from now on Stand-In has an Update button, so this is the last time you do it by hand.
   New in 2.1.0: knees bend in the right place, also on digitigrade legs, and feet
   stand on the ground. Jason's chest no longer gets narrow. A Glow section for markings
   that should glow at night. Stand-In tells you when a newer version is out.

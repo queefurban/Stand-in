@@ -741,16 +741,52 @@ function drawMod() {
 const link = (text, url) => make('a', { textContent: text, href: /^https:\/\/github\.com\//.test(url) ? url : '#', target: '_blank', rel: 'noopener' });
 function updateWords(u) {
   if (u.app) return `Stand-In ${u.app.version} is out${u.app.test ? ' (test version)' : ''}, you have ${S.version}. ${u.mod ? 'There is a newer avatar mod in it too.' : u.same_mod ? 'The avatar mod in it is the one you have.' : 'The avatar mod comes with it.'}`;
-  if (u.mod) return `Your avatar mod is older than the one in Stand-In ${u.mod.version}. Close the game and start "1 Install the avatar mod" from that download.`;
+  if (u.mod) return `Your avatar mod is older than the one in Stand-In ${u.mod.version}. ${u.how ? '' : 'Close the game and start "1 Install the avatar mod" from that download.'}`;
   return '';
 }
+let updating = false;
+async function runUpdate(u) {
+  const r = u.app || u.mod, app = u.how === 'app';
+  if (!await ask(app ? `Update to ${r.version}?` : 'Update the avatar mod?', `${u.mod ? 'Close the game and VIper first. ' : ''}${app ? 'Stand-In downloads the new version from GitHub, checks it, puts it in and starts again.' : 'The newer mod is already here and only has to be put in.'} ${u.mod ? 'The old mod is backed up, you can go back to it in Settings. ' : ''}Your avatars and settings stay.`, 'Update')) return;
+  if ($('#settings').open) $('#settings').close();
+  const box = $('#update'), say = make('span'), bar = make('progress', { max: 100, value: 1 });
+  const stop = (text) => { updating = false; say.textContent = text; box.replaceChildren(say, updateButton(u, 'Try again'), link('Releases', u.page)); };
+  updating = true;
+  box.hidden = false;
+  box.replaceChildren(say, bar);
+  try { await call('/api/updates/install', {}); } catch (e) { stop(e.message); return; }
+  // the program restarts in between, so no answer for a while is normal
+  for (let quiet = 0; quiet < 180;) {
+    let d = null;
+    try { d = await call('/api/updates/state'); quiet = 0; } catch { quiet++; }
+    if (d && d.error) { stop(d.error); return; }
+    if (d && !d.on) {
+      if (app) { location.reload(); return; }
+      updating = false;
+      box.hidden = true;
+      await refresh();
+      toast('The avatar mod was updated.');
+      return;
+    }
+    if (d) { say.textContent = `${d.text}…`; bar.value = d.pct; } else say.textContent = 'Starting again…';
+    await new Promise((ok) => setTimeout(ok, 500));
+  }
+  stop('Stand-In didn\'t come back. Close this window and start it again.');
+}
+function updateButton(u, text = 'Update') {
+  const b = make('button', { type: 'button', className: 'main', textContent: text });
+  b.onclick = guard(() => runUpdate(u));
+  return b;
+}
+const updateWays = (u) => (u.how ? [updateButton(u), link('What\'s new', (u.app || u.mod).url)] : [link('Get it', (u.app || u.mod).url)]);
 function drawUpdate(u) {
+  if (updating) return;
   const box = $('#update'), r = u.app || u.mod;
   box.hidden = !r || u.skipped === r.version;
   if (box.hidden) return;
   const no = make('button', { className: 'plain', textContent: 'Not this one' });
   no.onclick = guard(async () => { await call('/api/config', { skip_update: r.version }); box.hidden = true; });
-  box.replaceChildren(make('span', { textContent: `${updateWords(u)} ${(r.news || []).slice(0, 1).join('')}` }), link('Get it', r.url), no);
+  box.replaceChildren(make('span', { textContent: `${updateWords(u)} ${(r.news || []).slice(0, 1).join('')}` }), ...updateWays(u), no);
 }
 $('#lookNow').onclick = async () => {
   const t = $('#updateText');
@@ -758,7 +794,7 @@ $('#lookNow').onclick = async () => {
   try {
     const u = await call('/api/updates', { now: true }), r = u.app || u.mod;
     if (u.error) t.replaceChildren(u.error + ' ', link('Releases', u.page));
-    else if (r) t.replaceChildren(updateWords(u) + ' ', link('Get it', r.url));
+    else if (r) t.replaceChildren(updateWords(u) + ' ', ...updateWays(u));
     else t.textContent = `Stand-In ${S.version} is the newest one. ${S.mod.found ? 'No newer avatar mod was found either.' : ''}`;
     if (!u.error) drawUpdate(u);
   } catch (e) { t.textContent = e.message; }
@@ -791,8 +827,8 @@ news.onmessage = guard(async (e) => {
   }
   drawFooter();
 });
-news.onerror = () => { if (!lost) toast('Stand-In has stopped. Close this window and start it again.', true); lost = true; };
+news.onerror = () => { if (updating) return; if (!lost) toast('Stand-In has stopped. Close this window and start it again.', true); lost = true; };
 setInterval(() => { if (A && S.game.blocked && !document.hidden) refresh().catch(() => {}); }, 5000);
 
 $('main').classList.add('bare');
-guard(async () => { await refresh(); if (S.check_updates) call('/api/updates', {}).then(drawUpdate).catch(() => {}); })();
+guard(async () => { await refresh(); if (S.note && !sessionStorage[`said ${S.note}`]) { sessionStorage[`said ${S.note}`] = 1; toast(S.note, / wasn't|didn't/.test(S.note)); } if (S.check_updates) call('/api/updates', {}).then(drawUpdate).catch(() => {}); })();

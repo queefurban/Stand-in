@@ -114,7 +114,10 @@ code, b = req("POST", f"/api/avatar/{aid}/portrait", {"target": "lucia"})
 ok("picture taken again", code == 200 and b["builds"]["lucia"]["portrait_current"] and req("GET", f"/files/{aid}/build/lucia/portrait.png")[1] != was, str(b.get("error", "")))
 code, r = req("POST", f"/api/avatar/{aid}/install", {"target": "lucia"})
 ok("install says what an older mod leaves out", code == 200 and isinstance(r["result"]["left_out"], list), str(r.get("error") or r["result"]["left_out"]))
-ok("mod update without a shipped mod: refused", req("POST", "/api/mod/update", {})[0] == 400)
+if req("GET", "/api/state")[1]["mod"]["new"]:  # an unpacked release has the mod next to it, the source hasn't
+    ok("mod update with the one next to the program, and back", req("POST", "/api/mod/update", {})[0] == 200 and req("POST", "/api/mod/undo", {})[0] == 200)
+else:
+    ok("mod update without a newer mod: refused", req("POST", "/api/mod/update", {})[0] == 400)
 ok("install into the made-up game", code == 200 and r["game"]["targets"]["lucia"]["avatar"] == aid, str(r.get("result") or r.get("error")))
 code, w = req("GET", "/api/said?target=lucia")
 ok("why it doesn't show up: the game hasn't run since", code == 200 and w["what"] == "old", str(w))

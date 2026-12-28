@@ -179,6 +179,8 @@ dialog .row { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22
 .update { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 14px; padding: 8px 18px; background: var(--raise); border-bottom: 1px solid var(--line); font-size: 13.5px; }
 .update[hidden] { display: none; }
 .update span { flex: 1 1 320px; }
+.update progress { flex: 0 1 220px; accent-color: var(--sun); }
+#updateText button { margin: 0 8px; }
 .update a, #updateText a { color: var(--sun); font-weight: 600; }
 dialog label.tick { display: flex; align-items: center; gap: 8px; }
 dialog label.tick input { display: inline-block; width: auto; margin: 0; }

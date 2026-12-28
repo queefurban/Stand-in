@@ -114,11 +114,15 @@ Stand-In never overwrites avatars that are already in the game folder. Every ins
 
 ## Update
 
-**Stand-In:** close it, unzip the new version, and start that one. Your avatars and settings are still there, and the old folder can go. If your old Stand-In folder has a `library` folder in it, move that one into the new folder first.
+**With one click:** when a newer version is out, Stand-In says so at the top. Close the game and VIper and press **Update**. It downloads the release from GitHub, checks it, puts in the program and the avatar mod, and starts again. If the new version doesn't start, the old one comes back by itself. Nothing is installed until you press the button, and Settings can turn the check off.
+
+This works in the unpacked release, not in a copy of the source.
+
+**By hand:** close Stand-In, unzip the new version, and start that one. Your avatars and settings are still there, and the old folder can go. If your old Stand-In folder has a `library` folder in it, move that one into the new folder first.
 
 After an update an avatar can say that it was made with an earlier version. It keeps working. Convert and install it again to get the new features.
 
-**The avatar mod:** run the installer of the newer version. Or, when Stand-In comes with a newer mod, **Settings** shows an **Update** button. Close the game first. The old file is backed up, and **Go back to the earlier mod** puts it back.
+**The avatar mod:** run the installer of the newer version. Or, when the mod that came with Stand-In is newer than the one you have, **Settings** shows an **Update** button. Close the game first. The old file is backed up, and **Go back to the earlier mod** puts it back.
 
 ## When something goes wrong
 

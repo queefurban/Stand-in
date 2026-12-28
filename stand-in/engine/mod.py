@@ -1,7 +1,7 @@
 """The avatar mod itself: what the installed one can do, and putting in a newer one with a way back.
 
-The mod is one file, viper_model_replacement.dll, in VIper's mods folder. A release of Stand-In can carry a newer one in its
-own "mod" folder, together with mod.json: {"version": "...", "sha256": "..."}. Nothing is downloaded.
+The mod is one file, viper_model_replacement.dll, in VIper's mods folder. A release has it in "Avatar mod" next to the program,
+together with mod.json, which says its version and SHA-256. Nothing is downloaded here.
 """
 import json
 import os
@@ -9,6 +9,7 @@ import shutil
 import time
 
 from install import InstallError, sha
+from updates import number
 
 NAME = "viper_model_replacement.dll"
 MARKS = {"detail": b"full detail", "waist": b"waist:", "fingers": b"MHND", "face": b"MFAC", "weight": b"MWGT", "cloth": b"MCLO", "twist": b"forearms turn", "portrait": b"portraits:", "hips": b"pointed at the pelvis", "chest": b" near and far (bone", "first": b"the head stays (goes under"}
@@ -21,7 +22,8 @@ class Mod:
         """guard(): raises InstallError while the game runs."""
         self.folder = folder or os.path.join(os.environ.get("LOCALAPPDATA", ""), "VIper", "mods")
         self.path, self.guard = os.path.join(self.folder, NAME), guard
-        self.ship, self.keep, self.record = os.path.join(app, "mod"), os.path.join(library, "mod-backups"), os.path.join(library, "mod.json")
+        self.ship = next((d for d in (os.path.join(app, "mod"), os.path.join(os.path.dirname(os.path.abspath(app)), "Avatar mod")) if os.path.isfile(os.path.join(d, "mod.json"))), os.path.join(app, "mod"))
+        self.keep, self.record = os.path.join(library, "mod-backups"), os.path.join(library, "mod.json")
         self._seen = (None, None)
 
     def installed(self):
@@ -42,8 +44,9 @@ class Mod:
         try:
             with open(os.path.join(self.ship, "mod.json"), encoding="utf8") as f:
                 d = json.load(f)
-            return dict(version=str(d["version"]), sha=d["sha256"].lower()) if sha(os.path.join(self.ship, NAME)) == d["sha256"].lower() else None
-        except (OSError, ValueError, KeyError, AttributeError):
+            want = (d.get("sha256") or d["files"][NAME]).lower()
+            return dict(version=str(d["version"]), sha=want) if sha(os.path.join(self.ship, NAME)) == want else None
+        except (OSError, ValueError, KeyError, AttributeError, TypeError):
             return None
 
     def _log(self):
@@ -64,6 +67,9 @@ class Mod:
             pass
         if s:
             known[s["sha"]] = s["version"]
+        have = number(known.get(i["sha"])) if i else None
+        if s and have and (number(s["version"]) or have) < have:
+            s = None  # an old copy of Stand-In next to a newer mod
         return dict(found=bool(i), sha=i["sha"] if i else None, lacks=bool(i and len(i["can"]) < len(MARKS)), version=known.get(i["sha"]) if i else None, can=i["can"] if i else [], new=s["version"] if s and (not i or i["sha"] != s["sha"]) else None,
                     undo=bool(i and log and log[-1]["sha"] == i["sha"] and log[-1].get("backup")))
 

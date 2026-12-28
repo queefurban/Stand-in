@@ -1,7 +1,8 @@
 """Stand-In: the app's local half. Serves the window, keeps the avatar library, runs conversions, installs.
 
 Runs on Blender's own Python, so nothing else has to be installed. Listens on 127.0.0.1 only, and only answers
-requests that carry this start's secret. The only thing it asks the internet is GitHub's list of releases (engine/updates.py)."""
+requests that carry this start's secret. From the internet it only gets GitHub's list of releases (engine/updates.py) and, when
+somebody presses Update, the new release itself (engine/selfupdate.py)."""
 import hashlib
 import json
 import os
@@ -23,6 +24,7 @@ import install  # noqa: E402
 import mod  # noqa: E402
 import rig  # noqa: E402
 import runner  # noqa: E402
+import selfupdate  # noqa: E402
 import updates  # noqa: E402
 from vrm_prep import INFO_FORMAT, Vrm, VrmError  # noqa: E402
 
@@ -76,7 +78,10 @@ def allowed_value(key, v):
     return min(rule[1], max(rule[0], v))
 
 
-TOKEN = secrets.token_urlsafe(24)
+TOKEN = os.environ.pop("STANDIN_TOKEN", "")  # an update restarts the program under the same window
+if not re.fullmatch(r"[\w-]{32}", TOKEN):
+    TOKEN = secrets.token_urlsafe(24)
+NOTE = os.environ.pop("STANDIN_NOTE", "")  # what to say after such a restart
 lock = threading.RLock()
 
 
@@ -348,6 +353,8 @@ class Converter:
         with lock:
             if self.state.get("on"):
                 raise Bad("Another avatar is being converted. Wait for it to finish.")
+            if updater.state["on"]:
+                raise Bad("Stand-In is being updated. Wait a moment.")
             if target not in install.KEY:
                 raise Bad("Pick Jason or Lucia.")
             blender = runner.find_blender(lib.config.get("blender"))
@@ -427,6 +434,78 @@ def avatar_mod():
         if why:
             raise Bad(why)
     return mod.Mod(HERE, LIB, guard, os.environ.get("STANDIN_MODS"))
+
+
+class Updater:
+    """One press on Update: the newer release and its mod, then a restart of this program."""
+
+    def __init__(self):
+        self.state = dict(on=False, pct=0, text="", error=None)
+        self.restart = None  # the Swap to go back to if the new version doesn't answer
+
+    def how(self, u):
+        """What a press on Update can do here: "app", "mod" (the newer mod lies next to this program), or None."""
+        if u.get("app"):
+            return "app" if selfupdate.root(HERE) and selfupdate.possible(u["app"]) else None
+        if u.get("mod"):
+            s = avatar_mod().shipped()
+            return "mod" if s and s["sha"] == u["mod"]["mod"] else None
+        return None
+
+    def start(self):
+        with lock:
+            if self.state["on"]:
+                raise Bad("The update is already running.")
+            if conv.state.get("on"):
+                raise Bad("Wait for the conversion to finish first.")
+            self.state = dict(on=True, pct=1, text="Looking", error=None)
+        threading.Thread(target=self.run, daemon=True).start()
+
+    def tell(self, pct, text):
+        self.state.update(pct=int(pct), text=text)
+
+    def run(self):
+        work = os.path.join(LIB, "updates", "new")
+        try:
+            m = avatar_mod()
+            u = updates.Updates(lib.config, lib.save_config).look(VERSION, m.status(), True)
+            if u["error"]:
+                raise Bad(u["error"])
+            how = self.how(u)
+            if not how:
+                raise Bad("There is nothing newer." if not u["app"] and not u["mod"] else "This copy can't update itself. Download the new version from the releases page.")
+            if u["mod"]:
+                m.guard()  # the game must be closed, better said before the download
+            if how == "mod":
+                with lock:
+                    m.update()
+                self.state.update(on=False, pct=100, text="The avatar mod was updated.")
+                return
+            new = selfupdate.prepare(u["app"], work, self.tell)
+            self.tell(80, "Putting it in")
+            note, v = f"Stand-In was updated to {u['app']['version']}.", u["app"]["version"]
+            with lock:
+                if conv.state.get("on"):
+                    raise Bad("Wait for the conversion to finish first.")
+                if u["mod"]:
+                    m.guard()
+                s = selfupdate.Swap(new, selfupdate.root(HERE), os.path.join(LIB, "updates", "before"))
+                s.go()
+                if u["mod"]:
+                    try:
+                        avatar_mod().update()
+                        note = f"Stand-In and the avatar mod were updated to {v}."
+                    except (Bad, install.InstallError, OSError) as e:
+                        note += f" The avatar mod wasn't: {e} Then press Update in Settings."
+                self.tell(95, "Restarting")
+                self.restart = (s, v, note)
+        except (Bad, install.InstallError) as e:
+            self.state.update(on=False, error=str(e))
+        except Exception as e:  # noqa: BLE001
+            traceback.print_exc()
+            self.state.update(on=False, error=f"The update stopped: {type(e).__name__}: {e}")
+        finally:
+            shutil.rmtree(work, ignore_errors=True)
 
 
 def game_status():
@@ -548,6 +627,8 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, html, TYPES[".html"], [("Content-Security-Policy", csp % mark)])
             if path == "/api/events":
                 return self.events()
+            if path == "/api/updates/state":
+                return self.reply(200, updater.state)
             if path == "/api/state":
                 return self.reply(200, state())
             if path == "/api/said":
@@ -652,9 +733,15 @@ class Handler(BaseHTTPRequestHandler):
                 m = avatar_mod().status()
             except OSError:
                 m = {}
-            return updates.Updates(lib.config, lib.save_config).look(VERSION, m, d.get("now") is True)
+            u = updates.Updates(lib.config, lib.save_config).look(VERSION, m, d.get("now") is True)
+            return u | dict(how=updater.how(u))
+        if path == "/api/updates/install":
+            updater.start()
+            return updater.state
         if path in ("/api/mod/update", "/api/mod/undo"):
             with lock:
+                if updater.state["on"]:
+                    raise Bad("Stand-In is being updated. Wait a moment.")
                 m = avatar_mod()
                 r = m.update() if path.endswith("update") else m.undo()
             return dict(result=r, **state())
@@ -735,7 +822,7 @@ def state():
         m = avatar_mod().status()
     except OSError:
         m = dict(found=False, version=None, can=[], new=None, undo=False)
-    return dict(avatars=lib.list(), job=conv.state, game=game_status(), mod=m, blender=runner.find_blender(lib.config.get("blender")), version=VERSION, library=LIB, advanced=bool(lib.config.get("advanced")), check_updates=lib.config.get("check_updates", True) is not False,
+    return dict(avatars=lib.list(), job=conv.state, game=game_status(), mod=m, blender=runner.find_blender(lib.config.get("blender")), version=VERSION, note=NOTE, library=LIB, advanced=bool(lib.config.get("advanced")), check_updates=lib.config.get("check_updates", True) is not False,
                 defaults=DEFAULTS["options"], ranges={k: v[1] for k, v in OPTIONS.items() if isinstance(v[1], tuple) and not isinstance(v[1][0], str)})
 
 
@@ -763,6 +850,39 @@ def already_open():
     return True
 
 
+def answers(port, version, wait):
+    """Whether a program with this start's secret and that version answers."""
+    import urllib.request
+    end = time.time() + wait
+    while time.time() < end:
+        try:
+            with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{port}/api/state", headers={"X-Token": TOKEN}), timeout=5) as r:
+                return json.loads(r.read())["version"] == version
+        except (OSError, ValueError, KeyError):
+            time.sleep(0.3)
+    return False
+
+
+def start_again(port, swap, version, note):
+    """The new version under the same address, so that the open window goes on. If it doesn't answer, the old one comes back."""
+    def go(note):
+        flags = [a for a in sys.argv[1:] if a in ("--stay",)] + ["--no-window"]
+        return subprocess.Popen([sys.executable, "-I", os.path.join(HERE, "server.py"), *flags], cwd=HERE, stdin=subprocess.DEVNULL, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                                env=os.environ | dict(STANDIN_LIBRARY=LIB, STANDIN_PORT=str(port), STANDIN_TOKEN=TOKEN, STANDIN_NOTE=note))
+    p = go(note)
+    if answers(port, version, 40):
+        return
+    p.kill()
+    p.wait()
+    try:
+        swap.back()
+        both = "avatar mod were" in note
+        note = "The new version didn't start, so the old one was put back." + (" The avatar mod stays the newer one, it works with both." if both else "")
+    except (install.InstallError, OSError) as e:
+        note = str(e)
+    go(note)
+
+
 def main():
     global last_seen
     for n in os.listdir(LIB):  # half-finished uploads of an earlier start
@@ -777,14 +897,21 @@ def main():
     if "--no-window" not in sys.argv:
         open_window(f"http://127.0.0.1:{port}/?t={TOKEN}")
     last_seen = time.time() + 45
-    while "--stay" in sys.argv or streams or conv.state.get("on") or time.time() - last_seen < 20:
-        time.sleep(2)
+    while "--stay" in sys.argv or updater.state["on"] or streams or conv.state.get("on") or time.time() - last_seen < 20:
+        time.sleep(1 if updater.state["on"] else 2)
+        if updater.restart:
+            break
     srv.shutdown()
+    srv.server_close()
     if (read_json(run) or {}).get("pid") == os.getpid():
         os.remove(run)
+    if updater.restart:
+        start_again(port, *updater.restart)
 
 
-lib, conv = Library(), Converter()
-if __name__ == "__main__":
+lib, conv, updater = Library(), Converter(), Updater()
+if __name__ == "__main__" and "--check" in sys.argv:  # an update asks a new version whether it runs here
+    print(VERSION if os.path.isfile(os.path.join(UI, "app.js")) else "no window")
+elif __name__ == "__main__":
     if "--stay" in sys.argv or not already_open():
         main()

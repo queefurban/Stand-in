@@ -1,5 +1,5 @@
 """Is there a newer Stand-In or avatar mod? Asks GitHub's public list of releases, at most once a day unless somebody presses
-the button. It only reads that list: nothing about the user, the avatars or the PC is sent, nothing is downloaded or installed.
+the button. It only reads that list: nothing about the user, the avatars or the PC is sent. Installing is selfupdate.py's job.
 
 A release's text says which mod is in it, in a line like: Avatar mod in this release: `<sha-256 of the dll>`"""
 import json
@@ -35,10 +35,14 @@ def read(answer):
         if not any(str(a.get("name", "")).lower().endswith(".zip") for a in r.get("assets") or [] if isinstance(a, dict)):
             continue  # still being put together
         text, v = str(r.get("body") or ""), number(r["tag_name"])
+        name = "Stand-In-" + ".".join(map(str, v)) + ".zip"
+        z = next((a for a in r["assets"] if isinstance(a, dict) and a.get("name") == name), {})
+        size, h = z.get("size"), re.fullmatch(r"sha256:([0-9a-f]{64})", str(z.get("digest") or "").lower())
         m = re.search(r"avatar mod in this release:\W*([0-9a-f]{64})\b", text, re.I)
         n = re.search(r"\*\*New in [^*\n]*\*\*\s*\n((?:\s*[-*] [^\n]*\n?)+)", text)
         news = [re.sub(r"\[([^\]]*)\]\([^)]*\)|[*`]", lambda k: k.group(1) or "", x.strip()[2:]).strip()[:240] for x in n.group(1).strip().splitlines() if x.strip()][:6] if n else []
-        out.append(dict(version=".".join(map(str, v)), url=f"{PAGE}/tag/{urllib.request.quote(str(r['tag_name']))}", test=bool(r.get("prerelease")), mod=m.group(1).lower() if m else None, news=news))
+        out.append(dict(version=".".join(map(str, v)), url=f"{PAGE}/tag/{urllib.request.quote(str(r['tag_name']))}", test=bool(r.get("prerelease")), mod=m.group(1).lower() if m else None, news=news,
+                        zip=str(z.get("browser_download_url") or "") or None, size=size if isinstance(size, int) else 0, sha=h.group(1) if h else None))
     return sorted(out, key=lambda r: number(r["version"]), reverse=True)
 
 
