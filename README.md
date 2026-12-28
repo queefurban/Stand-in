@@ -53,6 +53,8 @@ Tests: `stand-in/tests`. The first line of each file says how to start it.
 
 Made with AI. My part of this, the app and the changes to the mod, was vibe coded with Claude: I decided what it should do and tested it in the game, and the AI wrote the code. It has automated tests, but no experienced programmer has reviewed it. The mod builds on Model Replacement and VIper, which were written by other people.
 
+Stand-In is free. If you like it and want to support my work, you can [buy me a coffee on Ko-fi](https://ko-fi.com/queefurban).
+
 ## Licenses
 
 Stand-In is under GPL-3.0-or-later, see `LICENSE`.
