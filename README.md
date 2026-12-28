@@ -61,5 +61,4 @@ Stand-In is under GPL-3.0-or-later, see `LICENSE`.
 
 The avatar mod is a modified [Model Replacement](https://github.com/viper-mods/mod-model-replacement) (LGPL-2.1-or-later) with parts of [VIper](https://github.com/viper-community/viper) (GPL-3.0-or-later), and is passed on under GPL-3.0-or-later. It also builds on Holo Player Skin. The 3D view uses [three.js](https://threejs.org) (MIT), the mod's menu the DejaVu fonts.
 
-
 Not made by, or connected to, Rockstar Games, Take-Two, VODKA or the VIper team. Please don't report problems with this mod to them.

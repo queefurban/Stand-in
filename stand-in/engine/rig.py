@@ -474,37 +474,42 @@ def parts(a):
     a.D[np.ix_(tiny, ~leg)] = 0
     a.D /= a.D.sum(1, keepdims=True)
 
+    # Both steps again until nothing is left: a calf's share that goes to the thigh can make the thigh the strongest joint,
+    # and then a triangle that belonged to the body starts on the legs (long coats, skirts and suits).
     fixed = 0
-    for _ in range(12):
-        dom = np.argsort(-a.D, axis=1, kind="stable")[:, 0]
-        up, hip = ~leg[dom], dom == hips
-        over = a.D[:, ~leg].sum(1) > 0
-        back = a.D[:, spine].max(1) > 0.0205  # one joint alone must have it
-        body = over[a.T].any(1)
-        stuck = body & ~up[a.T].any(1) & ~(hip[a.T].any(1) & back[a.T].any(1))
-        if not stuck.any():
-            break
+    for _ in range(200):
+        for _ in range(500):
+            dom = np.argsort(-a.D, axis=1, kind="stable")[:, 0]
+            up, hip = ~leg[dom], dom == hips
+            over = a.D[:, ~leg].sum(1) > 0
+            back = a.D[:, spine].max(1) > 0.0205  # one joint alone must have it
+            body = over[a.T].any(1)
+            stuck = body & ~up[a.T].any(1) & ~(hip[a.T].any(1) & back[a.T].any(1))
+            if not stuck.any():
+                break
+            z = np.zeros(n, bool)
+            z[key[a.T[stuck]]] = True
+            i = np.nonzero(z[key] & over & ~up)[0]
+            arms = a.D[i][:, ~leg & ~spine].sum(1)
+            take = hip[i] & (arms >= SPINE_SHARE)  # an arm's share on the hips: the spine takes it, so the triangle can start here
+            a.D[i[take], home] += arms[take]
+            a.D[np.ix_(i[take], ~leg & ~spine)] = 0
+            k = i[~take]
+            a.D[k, hips] += a.D[k][:, ~leg].sum(1)
+            a.D[np.ix_(k, ~leg)] = 0
+            limit(a)
+            fixed += len(i)
+        # calves and feet have no slot in the body part
         z = np.zeros(n, bool)
-        z[key[a.T[stuck]]] = True
-        i = np.nonzero(z[key] & over & ~up)[0]
-        arms = a.D[i][:, ~leg & ~spine].sum(1)
-        take = hip[i] & (arms >= SPINE_SHARE)  # an arm's share on the hips: the spine takes it, so the triangle can start here
-        a.D[i[take], home] += arms[take]
-        a.D[np.ix_(i[take], ~leg & ~spine)] = 0
-        k = i[~take]
-        a.D[k, hips] += a.D[k][:, ~leg].sum(1)
-        a.D[np.ix_(k, ~leg)] = 0
+        z[key[a.T[body]]] = True
+        i = np.nonzero(z[key] & (a.D[:, low].sum(1) > 0))[0]
+        for s in "LR":
+            k = [a.col(f"{s}_{x}") for x in ("Calf", "Foot")]
+            a.D[i, a.col(s + "_Thigh")] += a.D[i][:, k].sum(1)
+            a.D[np.ix_(i, k)] = 0
         limit(a)
-        fixed += len(i)
-    # calves and feet have no slot in the body part
-    z = np.zeros(n, bool)
-    z[key[a.T[body]]] = True
-    i = np.nonzero(z[key] & (a.D[:, low].sum(1) > 0))[0]
-    for s in "LR":
-        k = [a.col(f"{s}_{x}") for x in ("Calf", "Foot")]
-        a.D[i, a.col(s + "_Thigh")] += a.D[i][:, k].sum(1)
-        a.D[np.ix_(i, k)] = 0
-    limit(a)
+        if not len(i):
+            break
     body = (a.D[:, ~leg].sum(1) > 0)[a.T].any(1)
     J, _, _ = top4(a.D)
     dom = J[:, 0]

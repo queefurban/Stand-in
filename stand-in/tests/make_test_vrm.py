@@ -1,7 +1,7 @@
 """Makes awkward.vrm: a VRM 0.x character with the things real files get wrong or do differently.
 Short legs, no neck, chest or shoulder bones, repeated and Japanese bone names, repeating and shifted UVs, cut-out hair cards, a
 see-through overlay, a whole-body "glow", glasses that aren't skinned, branching hair springs, a body slider left on,
-blink and mouth shapes, a face that looks towards -Z. py -I make_test_vrm.py out.vrm (numpy only)"""
+blink and mouth shapes, a face that looks towards -Z. py -I make_test_vrm.py out.vrm [coat] (numpy only); coat: a long coat that hangs on spine and calves"""
 import json, struct, sys, zlib
 import numpy as np
 nodes, meshes, acc, views, blob = [], [], [], [], bytearray()
@@ -83,7 +83,9 @@ for a in np.linspace(-1.2, 1.2, 9):
     I = np.array([(2 * j, 2 * j + 1, 2 * j + 2) for j in range(12)] + [(2 * j + 1, 2 * j + 3, 2 * j + 2) for j in range(12)]); G = np.array(g[0]); q = np.cross(G[I[:, 1]] - G[I[:, 0]], G[I[:, 2]] - G[I[:, 0]]); fl = (q * np.array(g[1])[I[:, 0]]).sum(1) < 0; I[fl] = I[fl][:, [0, 2, 1]]; cards.append([G, np.array(g[1]), np.array(g[2]), g[3], I])
 def skw(p, t):
     k = int(round(np.arctan2(p[0], p[2]) / (np.pi / 3))) % 6; return {hips: 1 - min(1, t * 1.6), sk[k]: min(1, t * 1.6)}
-skirt = tube((0, .62, 0), (0, .38, 0), .13, .21, 60, 24, skw, (0, 0, 6, 2)); shirt = tube((0, .66, 0), (0, .97, 0), .118, .098, 60, 40, mix(hips, spine), (0, 0, 1, 1), .78)
+skirt = tube((0, .62, 0), (0, .38, 0), .13, .21, 60, 24, skw, (0, 0, 6, 2)); coat = lambda p, t: {hips: .42 * (1 - t) + .36 * t, spine: .40 * (1 - t) + .10, hb[("left" if p[0] < 0 else "right") + "UpperLeg"]: .08 + .19 * t, hb[("left" if p[0] < 0 else "right") + "LowerLeg"]: .10 + .15 * t}
+if "coat" in sys.argv: skirt = tube((0, .74, 0), (0, .20, 0), .15, .23, 60, 50, coat, (0, 0, 6, 2))  # one piece that follows spine and calves
+shirt = tube((0, .66, 0), (0, .97, 0), .118, .098, 60, 40, mix(hips, spine), (0, 0, 1, 1), .78)
 def mesh(name, prims, w=None):
     d = {"name": name, "primitives": prims}
     if w: d["weights"] = w
