@@ -13,7 +13,7 @@
 <body>
 <header class="studio-bar">
   <div class="brand">
-    <svg class="brand-bat" aria-hidden="true" width="30" height="23" viewBox="0 0 40 30" fill="currentColor"><path d="M1.5 3.5c6 .2 10.6 3.4 14.1 8.5l1.2-5.2 3.2 2.8 3.2-2.8 1.2 5.2c3.5-5.1 8.1-8.3 14.1-8.5.3 6.6-1.6 11-5.6 14.9-1.4-1-3.2-1.1-4.7-.5-.1 2.6-1.2 4.5-3.4 5.9-2.2-.1-3.5 1.7-4.8 4-1.3-2.3-2.6-4.1-4.8-4-2.2-1.4-3.3-3.3-3.4-5.9-1.5-.6-3.3-.5-4.7.5-4-3.9-5.9-8.3-5.6-14.9Z"/></svg><span>Stand-In</span>
+    <svg class="brand-bat" aria-hidden="true" width="30" height="30" viewBox="0 0 96 96"><path fill="#77eadf" d="M19 63C13 61 7 52 7 47C6 40 14 23 19 16Q23 10 26 15C34 24 38 35 40 43L46 39L45 36L51 39L51 36L55 39C59 26 71 12 80 2Q84-2 85 7C89 23 91 42 82 52L76 60L77 67L83 73L79 73L82 77L78 76L79 81L74 80L73 84L69 82Q60 93 49 88L47 93L39 92L40 88L34 90L35 85L29 87L30 82L24 83L26 78L20 78L23 74L16 73L20 68L14 67Z"/><path fill="#77eadf" d="M55 42C58 29 70 13 80 3C76 13 71 31 69 49Z M21 15C28 17 36 34 41 47L31 50C29 36 26 24 21 15Z"/><path fill="#287d7b" d="M21 17C16 22 9 39 10 47Q10 54 21 61L31 51C29 38 26 24 21 17Z M82 5C85 15 88 34 84 44Q82 51 75 58L69 51C72 31 77 15 82 5Z"/><path fill="#287d7b" d="M82 8C86 24 88 42 78 53C84 42 83 23 82 8Z M20 20C15 32 11 43 12 48L18 55C14 43 17 32 20 20Z"/><path fill="#77eadf" d="M19 63L15 58L25 61L21 56L31 60L38 55Q44 42 55 42Q72 47 76 59L77 67L82 74L78 73L80 77L75 76L76 81L71 79Q60 92 50 87Q42 85 30 79L25 81L28 76L21 76L25 72L18 71L22 68L16 66Z"/><path fill="#77eadf" d="M25 72L36 66L47 66L41 72L32 75L27 77L29 74Z M45 80Q58 90 71 80Q65 90 51 86Z"/><path fill="#287d7b" d="M50 42Q62 44 64 56L59 52Q55 46 50 42Z M54 65Q37 56 39 75Q44 65 54 65Z"/><path fill="#287d7b" d="M38 53Q48 49 59 56L61 59Q48 55 39 55Z M71 57Q75 53 77 54L76 57L73 60Z"/><path fill="#77eadf" d="M40 59Q51 57 59 64Q49 69 40 59Z M73 62Q75 58 77 59Q77 65 73 68Z"/><path fill="#287d7b" d="M45 59Q50 58 53 61Q52 67 48 65Q44 64 45 59Z"/><path fill="#287d7b" d="M47 59L50 60L50 63L48 64Z M73 62L75 60L75 64L73 66Z"/><path fill="#287d7b" d="M60 70Q64 60 66 61Q70 60 75 70Q77 78 68 77Q59 76 60 70Z"/><path fill="#77eadf" d="M64 70Q67 65 67 70Q67 73 65 73Q63 73 64 70Z M71 68Q72 66 74 71Q74 74 72 73Q70 72 71 68Z"/><path fill="#287d7b" d="M47 73Q53 79 62 79Q69 78 73 80L73 82Q68 80 61 81Q51 80 47 73Z"/><path fill="#77eadf" d="M56 79L60 80L58 82Z"/></svg><span>Stand-In</span>
   </div>
   <div class="installed-bar"><span class="eyebrow">In the game</span><div id="game" class="game" aria-live="polite"></div></div>
 </header>
@@ -53,7 +53,7 @@
       <div class="group" role="group" aria-label="View options">
         <button data-tool="wire" aria-pressed="false">Triangles</button>
         <button data-tool="night" aria-pressed="false">Night</button>
-        <button data-tool="walk" aria-pressed="false">Walk</button>
+        <button data-tool="walk" aria-pressed="false" title="Simple movement of the last conversion; use Motion test for the original rig">Sample walk</button>
         <button id="resetStudioView" title="Reset the camera without changing the avatar">Reset view</button>
       </div>
       <p id="hint"></p>
@@ -62,8 +62,8 @@
   </div>
 
   <aside id="panel" hidden aria-labelledby="appearanceHeading">
-    <div class="scroll">
-      <div class="inspector-heading"><span class="eyebrow">Inspector</span><h2 id="appearanceHeading">Appearance</h2></div>
+    <div class="inspector-header">
+      <div class="inspector-heading"><h2 id="appearanceHeading">Inspector</h2></div>
       <div class="edit-history" role="group" aria-label="Avatar edit history (does not undo game installation)">
         <button id="undoEdit" type="button" disabled aria-keyshortcuts="Control+Z Meta+Z" title="Undo editor edits only (Ctrl+Z)">↶ Undo edit</button>
         <button id="redoEdit" type="button" disabled aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" title="Redo editor edits only (Ctrl+Y / Ctrl+Shift+Z)">↷ Redo edit</button>
@@ -80,6 +80,16 @@
       </div>
 
       </div></div>
+      <div class="inspector-tabs" role="tablist" aria-label="Inspector sections">
+        <button type="button" role="tab" id="tab-avatar" aria-controls="pane-avatar" aria-selected="true" tabindex="0" data-inspector="avatar">Avatar</button>
+        <button type="button" role="tab" id="tab-motion" aria-controls="pane-motion" aria-selected="false" tabindex="-1" data-inspector="motion">Motion</button>
+        <button type="button" role="tab" id="tab-materials" aria-controls="pane-materials" aria-selected="false" tabindex="-1" data-inspector="materials">Materials</button>
+        <button type="button" role="tab" id="tab-rig" aria-controls="pane-rig" aria-selected="false" tabindex="-1" data-inspector="rig">Rig</button>
+        <button type="button" role="tab" id="tab-parts" aria-controls="pane-parts" aria-selected="false" tabindex="-1" data-inspector="parts">Parts</button>
+      </div>
+    </div>
+    <div class="scroll">
+      <section class="inspector-pane" id="pane-motion" role="tabpanel" aria-labelledby="tab-motion" tabindex="0" hidden>
       <details id="expressionStudio" class="expression-studio">
         <summary><span>Expressions</span><small>Source preview</small></summary>
         <div class="expression-body">
@@ -111,30 +121,53 @@
           <p class="small">Preview levels are remembered for this avatar in this session. They do not change a conversion or the game.</p>
         </div>
       </details>
-      <div id="quick" class="opts" aria-label="Quick appearance settings"></div>
-      <p id="moves" class="moves"></p>
-      <div id="notes"></div>
-
-      <h2>Show or hide</h2>
-      <p class="small">Untick what you don't need, or click the model to hide a single piece.</p>
-      <ul id="parts" class="parts"></ul>
-
-
-      <h2>Glow</h2>
-      <p id="glowText" class="small"></p>
-      <ul id="glows" class="glows"></ul>
-      <ul id="glowFiles" class="glows"></ul>
-      <div class="glowAdd"><button id="glowMap" title="The picture with only the glowing places on black. In Unity it is the Emission Map, often called …_Emission.png. PNG or JPG, several at once if you like.">Add emission map</button><button id="glowPick" aria-pressed="false">Click what should glow</button><select id="glowAdd" aria-label="Choose a material and its emission map"></select><input id="pickMap" type="file" accept=".png,.jpg,.jpeg" multiple hidden></div>
-
+      <details id="motionLab" class="expression-studio lab-panel">
+        <summary><span>Motion test</span><small>Source preview</small></summary>
+        <div class="expression-body">
+          <div class="expression-presets" id="labClips" role="group" aria-label="Select a motion sample">
+            <button type="button" data-clip="idle" disabled>Rest</button><button type="button" data-clip="walk" disabled>Walk</button><button type="button" data-clip="run" disabled>Run</button><button type="button" data-clip="crouch" disabled>Crouch</button><button type="button" data-clip="sit" disabled>Sit</button><button type="button" data-clip="talk" disabled>Talk</button>
+          </div>
+          <div class="lab-slider"><label for="motionSpeed">Playback speed</label><output id="motionSpeedOut" for="motionSpeed">1×</output><input type="range" id="motionSpeed" min="0.25" max="2" step=".25" value="1" disabled></div>
+          <div class="expression-motion"><button type="button" id="labPause" disabled>Pause</button><button type="button" id="labFull" disabled>Full avatar</button></div>
+          <p class="small" id="labMotionStatus" role="status"></p>
+        </div>
+      </details>
+      <details id="environmentLab" class="expression-studio lab-panel">
+        <summary><span>Weather &amp; motion</span><small>Source preview</small></summary>
+        <div class="expression-body">
+          <p class="small">Drag Wet surface to see how highlights change, or try a breeze on supported spring bones. These samples do not change the game.</p>
+          <div class="lab-slider"><label for="labWet">Wet surface</label><output for="labWet" id="wetOut">0%</output><input type="range" id="labWet" min="0" max="100" step="5" value="0" disabled></div>
+          <div class="lab-slider"><label for="labBreeze">Breeze</label><output for="labBreeze" id="breezeOut">0%</output><input type="range" id="labBreeze" min="0" max="150" step="5" value="0" disabled></div>
+          <button type="button" id="labDry" class="plain" disabled>Reset to dry &amp; still</button>
+          <p class="small" id="labWeatherStatus" role="status"></p>
+        </div>
+      </details>
+      <details id="gameplayLab" class="expression-studio lab-panel">
+        <summary><span>Gameplay preset</span><small>This avatar</small></summary>
+        <div class="expression-body">
+          <p class="small" id="gpTarget"></p>
+          <div id="gpControls" class="lab-controls"></div>
+          <button type="button" id="gpAudition" class="plain" disabled>Preview this wetness &amp; breeze</button>
+          <p id="gpStatus" class="small" role="status"></p>
+          <div class="lab-actions"><button type="button" id="gpSave" disabled>Save preset to library</button><button type="button" class="plain" id="gpReload">Reload</button></div>
+          <div class="lab-actions"><button type="button" id="gpApply" disabled>Apply to game</button><button type="button" id="gpRevert" disabled>Remove game override</button></div>
+        </div>
+      </details>
+      </section>
+      <section class="inspector-pane" id="pane-rig" role="tabpanel" aria-labelledby="tab-rig" tabindex="0" hidden>
+      <details id="rigLab" class="expression-studio lab-panel">
+        <summary><span>Rig mapping</span><small>Source anatomy</small></summary>
+        <div class="expression-body">
+          <p class="small">See which bones and face shapes Stand-In found. Only override a match you recognize on this avatar.</p>
+          <div id="rigBody" class="lab-controls"></div>
+          <p id="rigStatus" class="small" role="status"></p>
+          <div class="lab-actions"><button type="button" id="rigSave" disabled>Save mapping</button><button type="button" id="rigReset" disabled>Use automatic mapping</button><button type="button" id="rigReload" class="plain">Reload</button></div>
+        </div>
+      </details>
       <button id="more" class="more" aria-expanded="false" aria-controls="advanced"><span>Advanced settings</span><em></em></button>
       <div id="advanced" hidden>
       <h2>Found in this file</h2>
       <dl id="found"></dl>
-
-      <h2>Pictures</h2>
-      <p class="small">Add your own colour, normal or glow picture to a material. PNG or JPG.</p>
-      <ul id="mats" class="mats"></ul>
-      <input id="pickTex" type="file" accept=".png,.jpg,.jpeg" hidden>
 
       <h2>Everything you can adjust</h2>
       <p class="small">Each option says where you can see its effect. Convert updates the model in your library, not the game.</p>
@@ -147,12 +180,43 @@
       </div>
       </div>
 
+      </section>
+      <section class="inspector-pane" id="pane-avatar" role="tabpanel" aria-labelledby="tab-avatar" tabindex="0">
+      <div id="quick" class="opts" aria-label="Quick appearance settings"></div>
+      <p id="moves" class="moves"></p>
+      <div id="notes"></div>
+
+      <details class="inspector-disclosure"><summary>Library management</summary>
       <button id="remove" class="plain danger">Remove from the library</button>
+      </details>
+      </section>
+      <section class="inspector-pane" id="pane-parts" role="tabpanel" aria-labelledby="tab-parts" tabindex="0" hidden>
+      <label class="part-search">Find a part<input id="partSearch" type="search" placeholder="Name or material"></label>
+      <p class="small" id="partMatches" role="status" hidden>No matching parts.</p>
+      <h2>Show or hide</h2>
+      <p class="small">Untick what you don't need, or click the model to hide a single piece.</p>
+      <ul id="parts" class="parts"></ul>
+
+
+      </section>
+      <section class="inspector-pane" id="pane-materials" role="tabpanel" aria-labelledby="tab-materials" tabindex="0" hidden>
+      <div id="surfaceControls" class="opts"></div>
+      <h2>Glow</h2>
+      <p id="glowText" class="small"></p>
+      <ul id="glows" class="glows"></ul>
+      <ul id="glowFiles" class="glows"></ul>
+      <div class="glowAdd"><button id="glowMap" title="The picture with only the glowing places on black. In Unity it is the Emission Map, often called …_Emission.png. PNG or JPG, several at once if you like.">Add emission map</button><button id="glowPick" aria-pressed="false">Click what should glow</button><select id="glowAdd" aria-label="Choose a material and its emission map"></select><input id="pickMap" type="file" accept=".png,.jpg,.jpeg" multiple hidden></div>
+
+      <h2>Pictures</h2>
+      <p class="small">Add your own colour, normal or glow picture to a material. PNG or JPG.</p>
+      <ul id="mats" class="mats"></ul>
+      <input id="pickTex" type="file" accept=".png,.jpg,.jpeg" hidden>
+
+      </section>
     </div>
 
     <footer>
-      <div class="eyebrow action-label">Build &amp; install</div>
-      <div id="result"></div>
+      <details id="buildDetails" class="inspector-disclosure" hidden><summary>Build details</summary><div id="result"></div></details>
       <div id="progress" class="progress" hidden>
         <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i></div>
         <span></span><button id="stop" class="plain">Stop</button>
@@ -208,6 +272,7 @@
 </dialog>
 
 <div id="toast" role="status" aria-live="polite"></div>
+<script src="/ui/studio-lab.js"></script>
 <script type="module" src="/ui/app.js"></script>
 </body>
 </html>

@@ -2718,6 +2718,13 @@ struct SavedVbFull {
 /// component visibility flag, LOD pointer, model geometry count, and shader texture cleanly
 /// on [`NativePedMeshSwap::restore`].
 pub struct NativePedMeshSwap {
+    avatar_weather: AvatarWeather,
+    adaptive_secondary:bool, adaptive_last:u64,
+    pub si_gp_stamp: Option<(u64,u32)>,
+    si_gp_expression: [Option<f32>;5],
+    env_air: envwind_next::Air,
+    env_exposure: envwind_next::SensorCache,
+    exposure_log_at: [Option<u64>; 5],
     palette_sweep_wait: u8,
     remaps:Vec<(Vec<u16>,Vec<u16>)>,
     /// Extra drawables hidden by bucket mask (render-data paths): (drawable, original masks).
@@ -4151,7 +4158,13 @@ impl NativePedMeshSwap {
             killed: Vec::new(),
             parts: Vec::new(),
             remaps:Vec::new(),
+            env_air: envwind_next::Air::default(),
+            env_exposure: envwind_next::SensorCache::default(),
+            exposure_log_at: [None; 5],
             palette_sweep_wait: 0,
+            avatar_weather: AvatarWeather::default(),
+            adaptive_secondary:false, adaptive_last:0,
+            si_gp_stamp: None, si_gp_expression: [None;5],
             ped_ptr,
             hosts: alloc::vec![host_comp_idx],
             host_comp_idx,
@@ -6672,7 +6685,13 @@ impl NativePedMeshSwap {
             killed,
             parts,
             remaps,
+            env_air: envwind_next::Air::default(),
+            env_exposure: envwind_next::SensorCache::default(),
+            exposure_log_at: [None; 5],
             palette_sweep_wait: 0,
+            avatar_weather: AvatarWeather::default(),
+            adaptive_secondary:false, adaptive_last:0,
+            si_gp_stamp: None, si_gp_expression: [None;5],
             ped_ptr,
             hosts: hosts_used.clone(),
             host_comp_idx: hosts_used[0],
@@ -6760,6 +6779,17 @@ impl NativePedMeshSwap {
         if self.render_data_moved(){return;}
         self.keep_hidden();
         if self.tex_bound {
+            if self.avatar_weather.ever {
+                let want=GLOW_TEST.load(core::sync::atomic::Ordering::Relaxed);
+                let live=LIVE_TEST.load(core::sync::atomic::Ordering::Relaxed);
+                // Clear only this avatar's verified wet view BEFORE built-in debug/glow changes
+                // the live material or clones it for RT. Stale/outfit data was rejected above.
+                if self.avatar_weather.strength==0. && self.avatar_weather.restore_now ||
+                   want!=self.avatar_weather.last_glow || live!=self.avatar_weather.last_test {
+                    self.rain_restore_active(g);
+                }
+                self.avatar_weather.last_glow=want;self.avatar_weather.last_test=live;
+            }
             self.live_skin_test(g);
             self.glow_step(g);
             self.glow_list();
@@ -10457,6 +10487,7 @@ struct SprXf {
 
 #[derive(Clone, Copy)]
 struct SprJoint {
+    wind_step:f32, // per-unit air tip increment for the authenticated semantic kind; 0 = never drive
     parent: i16,
     anchor: u8,
     head: [f32; 3],
@@ -10707,13 +10738,13 @@ impl Feel {
     }
 
     /// `w`: the shares of the face's shapes (`FACE_CH`), `dt` seconds later.
-    fn step(&mut self, w: &[f32; FACE_N], ev: MoodEvent, dt: f32, gain: f32) {
+    fn step(&mut self, w: &[f32; FACE_N], ev: MoodEvent, dt: f32, gain: f32, si_gp: [Option<f32>;5]) {
         use core::sync::atomic::Ordering::Relaxed;
         let sane = |x: f32, fallback: f32, cap: f32| if x.is_finite() { x.clamp(0.0, cap) } else { fallback };
         let gain = sane(gain, 1.0, 1.5);
         let dt = sane(dt, 0.0, 0.1);
-        let ear_gain = gain * sane(f32::from_bits(NATIVE_MOOD_EAR_GAIN.load(Relaxed)), 1.0, 1.5);
-        let tail_gain = gain * sane(f32::from_bits(NATIVE_MOOD_TAIL_GAIN.load(Relaxed)), 1.0, 1.5);
+        let ear_gain = gain * sane(si_gp[3].unwrap_or_else(|| f32::from_bits(NATIVE_MOOD_EAR_GAIN.load(Relaxed))), 1.0, 1.5);
+        let tail_gain = gain * sane(si_gp[4].unwrap_or_else(|| f32::from_bits(NATIVE_MOOD_TAIL_GAIN.load(Relaxed))), 1.0, 1.5);
         let w = |a: usize| sane(w[a], 0.0, 1.0);
         let mid = |a: usize| (w(a) + w(a + 1)) * 0.5;
         let raw = [mid(12), mid(14), mid(6), mid(8), mid(10), w(0).min(w(1))];
@@ -10820,7 +10851,7 @@ pub fn mood_player(ped: usize, aim: bool, wanted: u32) {
 }
 
 /// Works out the mood of the character being ticked (after `game_face`).
-fn game_mood(skel: usize, ped: &Ped<'_>, now: u64) {
+fn game_mood(skel: usize, ped: &Ped<'_>, now: u64, si_gp: [Option<f32>;5]) {
     use core::sync::atomic::Ordering::Relaxed;
     if !NATIVE_MOOD.load(Relaxed) {
         *MOOD_NOW.lock() = MOOD_REST;
@@ -10860,7 +10891,7 @@ fn game_mood(skel: usize, ped: &Ped<'_>, now: u64) {
     if ev.hurt && m.feel.hurt < 0.2 {
         crate::log!("mood: skeleton {skel:#x} got hurt ({:.0} health left): ears back, tail low", m.hp);
     }
-    m.feel.step(&w, ev, dt, f32::from_bits(NATIVE_MOOD_GAIN.load(Relaxed)));
+    m.feel.step(&w, ev, dt, f32::from_bits(NATIVE_MOOD_GAIN.load(Relaxed)), si_gp);
     let f = &m.feel;
     for (s, x) in m.sum.iter_mut().zip([f.happy, f.angry, f.alert, f.sad, f.sleep, f.hurt, f.focus, f.tense]) {
         if x > 0.4 {
@@ -11070,6 +11101,8 @@ struct SprLight {
     /// The same, ready to go; the ones from `own` on are written by the cloth.
     go: Vec<LitPt>,
     own: usize,
+    unique: usize,
+    alias: Vec<(u32,u32)>,
     g: Vec<SprC4>,
 }
 
@@ -11091,6 +11124,34 @@ fn unpack_normal_frame(w: u32) -> ([f32; 3], [f32; 3], f32) {
     let (s, c) = (spr_cos(core::f32::consts::FRAC_PI_2 - h), spr_cos(h));
     let t = spr_sub(spr_mul(b2, 2.0 * s * c), spr_mul(b1, c * c - s * s));
     (n, spr_unit(t).unwrap_or(b1), if w & (1 << 30) != 0 { -1.0 } else { 1.0 })
+}
+
+
+/// Only identical complete computations may alias; no epsilon, no cross-owner or
+/// temporal cache. A bounded one-off sort keeps swap overhead predictable.
+fn lit_seam_alias(go:&mut [LitPt],rest:&[u32])->(usize,Vec<(u32,u32)>){
+    let all=go.len();
+    if !(512..=32_768).contains(&all){return (all,Vec::new());}
+    let mut keys:Vec<([u32;7],u32)>=go.iter().enumerate().map(|(i,p)|{
+        let w=p.w.map(f32::to_bits);
+        ([rest[p.k as usize],u32::from_le_bytes(p.j),w[0],w[1],w[2],w[3],p.left.to_bits()],i as u32)
+    }).collect();
+    keys.sort_unstable();
+    let mut duplicate=alloc::vec![false;all];let mut alias=Vec::new();
+    let mut prev:Option<[u32;7]>=None;let mut canonical=0;
+    for (key,i) in keys.into_iter(){
+        let i=i as usize;
+        if Some(key)==prev {duplicate[i]=true;alias.push((canonical,go[i].k));}
+        else{prev=Some(key);canonical=go[i].k;}
+    }
+    // Do not pay the per-frame scatter on nearly all-unique small groups.
+    if alias.len()<32||alias.len()<all/32{return (all,Vec::new());}
+    let mut spill=Vec::with_capacity(alias.len());let mut dst=0;
+    for (i,&is_dup) in duplicate.iter().enumerate(){
+        let p=go[i];if is_dup{spill.push(p);}else{go[dst]=p;dst+=1;}
+    }
+    go[dst..].copy_from_slice(&spill);
+    (dst,alias)
 }
 
 impl SprLight {
@@ -11130,24 +11191,26 @@ impl SprLight {
         // by their number of joints: the processor guesses the loops' ends right
         let many = |p: &LitPt| p.j.iter().filter(|&&j| j != 255).count();
         go[..own].sort_by_key(many);
+        let (unique,alias)=lit_seam_alias(&mut go[..own],&rest);
         if let Some(c) = cloth {
             c.light = ck.iter().enumerate().map(|(i, &k)| {
                 let (n, t, sign) = unpack_normal_frame(rest[(k - k0) as usize]);
                 (i as u32, k - k0, [n[2], n[1], n[0]], [t[2], t[1], t[0]], sign)
             }).collect();
         }
-        Some((SprLight { at: [0; 3], out: rest.clone(), rest, v, go, own, g: Vec::new() }, k0))
+        Some((SprLight { at: [0; 3], out: rest.clone(), rest, v, go, own, unique, alias, g: Vec::new() }, k0))
     }
 
     /// Turns the normals by the joints' turns `g` (relative to their anchors).
     fn turn(&mut self, g: &[SprXf], _verts: &[SprVert]) {
         spr_c4s(&mut self.g, g);
-        for p in self.go[..self.own].chunks(4) {
+        for p in self.go[..self.unique].chunks(4) {
             let (w, ok) = lit_four(p, &self.g);
             for (i, p) in p.iter().enumerate() {
                 self.out[p.k as usize] = if ok & (1 << i) != 0 { w[i] } else { self.rest[p.k as usize] };
             }
         }
+        for &(source,dest) in &self.alias { self.out[dest as usize]=self.out[source as usize]; }
     }
 
     /// Word `k`, which the cloth was to write but couldn't: as if there were no cloth.
@@ -11344,6 +11407,7 @@ struct ClothPt {
     share: f32,
 }
 struct SprCloth {
+    wind_air:Option<[f32;3]>,wind_free:Vec<bool>,
     nodes: Vec<ClothNode>,
     /// Two nodes, their distance, how firmly it is kept when pulled apart, and how firmly slack is drawn in (skin, not paper).
     links: Vec<(u16, u16, f32, f32, f32)>,
@@ -11510,7 +11574,11 @@ fn cloth_read(b: &[u8], nv: usize, nj: usize) -> Result<ClothFile, &'static str>
         hinges.push((j, [f[0], f[1], f[2], f[3]], f[4]));
         o += 28;
     }
-    let c = SprCloth { light: Vec::new(), base: alloc::vec![SPR_ONE; nn], x: alloc::vec![[0.0; 3]; nn], px: alloc::vec![[0.0; 3]; nn], loc: alloc::vec![[0.0; 3]; nn], loc_prev: alloc::vec![[0.0; 3]; nn], shown: nodes.iter().map(|n| n.pos).collect(), turn: alloc::vec![SPR_ONE; nn], near: alloc::vec![Vec::new(); nn], restarts: 0, gear: ClothGear::default(), nodes, links, tris, hinges, caps, arms, pts };
+    // Wind never targets a held node, its immediate support ring, or an arm-contact exemption.
+    let mut wind_free:Vec<bool>=nodes.iter().map(|n|!n.held&&!n.near_arm).collect();
+    for &(i,j,_,_,_) in &links {let(i,j)=(i as usize,j as usize);if nodes[i].held{wind_free[j]=false}if nodes[j].held{wind_free[i]=false}}
+    for t in &tris {if t.iter().any(|&i|nodes[i as usize].held){for &i in t{wind_free[i as usize]=false;}}}
+    let c = SprCloth { wind_air:None,wind_free, light: Vec::new(), base: alloc::vec![SPR_ONE; nn], x: alloc::vec![[0.0; 3]; nn], px: alloc::vec![[0.0; 3]; nn], loc: alloc::vec![[0.0; 3]; nn], loc_prev: alloc::vec![[0.0; 3]; nn], shown: nodes.iter().map(|n| n.pos).collect(), turn: alloc::vec![SPR_ONE; nn], near: alloc::vec![Vec::new(); nn], restarts: 0, gear: ClothGear::default(), nodes, links, tris, hinges, caps, arms, pts };
     Ok(ClothFile { skin, shapes, c })
 }
 
@@ -11634,6 +11702,7 @@ impl SprCloth {
             gear.four.push((end, way, per, of(&|x, n| if n < self.arms { reach(x.2) } else { -1.0 }, -1.0), of(&|x, _| reach(x.2), -1.0)));
         }
         let dt2 = SPR_STEP * SPR_STEP;
+        let wind=self.wind_air.map(|v|envwind_next::cloth_delta(v,dt2));
         for i in 0..self.nodes.len() {
             let x = self.x[i];
             if self.nodes[i].held {
@@ -11645,6 +11714,7 @@ impl SprCloth {
             v = spr_mul(v, 1.0 - CLOTH_DRAG - 0.25 * slow);
             v = spr_add(v, spr_mul(spr_sub(old[i], x), hold * dt2));
             v[2] -= pull * dt2;
+            if let Some(d)=wind {if self.wind_free[i]{v=spr_add(v,d);}}
             let l = spr_len(v);
             if l > CLOTH_FAST {
                 v = spr_mul(v, CLOTH_FAST / l);
@@ -12626,6 +12696,7 @@ fn spr_pack(q: [u64; 3]) -> u64 {
 }
 
 struct SpringSim {
+    wind_air:Option<[f32;3]>,wind_eligible:bool,
     owner: usize,
     cpu: usize,
     gpu: usize,
@@ -12652,6 +12723,7 @@ struct SpringSim {
     /// 12-26: what the mood does to each joint, bind space.
     mood_m: Vec<Option<SprM3>>,
     mood_firm: f32,
+    cosmetic_cadence:avatar_quality::Schedule,
     finger_bad: u32,
     anchor_bone: Vec<(u32, usize)>,
     skel: usize,
@@ -12808,6 +12880,37 @@ impl SpringSim {
             }
         }
         let (nj, nr) = (fj.len(), fv.len());
+        let mut wind_locked=[false;255];
+        if let Some(f)=&cloth {
+            for n in f.c.nodes.iter().filter(|n|n.held) {
+                for h in 0..4 { let j=n.joints.0[h];if j!=255 && n.joints.1[h]>0.0{wind_locked[j as usize]=true;} }
+            }
+        }
+        let sheet_was_authored=cloth.is_some() || NATIVE_CLOTH_FILE.lock().is_some();
+        for i in 0..nj {
+            // Facial/driven or unknown chains must not inherit our force through a spring ancestor.
+            if fk[i]>4 || drive.get(i).copied().unwrap_or(255)!=255 {wind_locked[i]=true;}
+            if fk[i]==4 {
+                let a=names[fj[i].1 as usize].as_str();
+                let independent=["Spine","Spine0","Spine1","Spine2","Spine3","Spine4","Spine5","Chest","UpperChest"].iter().any(|x|a.eq_ignore_ascii_case(x));
+                if sheet_was_authored || !independent {wind_locked[i]=true;}
+            }
+        }
+        for i in (0..nj).rev(){let p=fj[i].0;if wind_locked[i]&&p>=0{wind_locked[p as usize]=true;}}
+        // Block descendants of unrecognised/face/finger chains, even if a child happens to have
+        // an eligible kind. Do not block an unrelated leaf just because an ancestor holds a pin.
+        let mut wr=[0u8;255];let mut wl=[0u8;255];let mut longest=[0u8;255];
+        for i in 0..nj {
+            let p=fj[i].0;
+            if p>=0 {wr[i]=wr[p as usize];wl[i]=wl[p as usize].saturating_add(1);}
+            else {wr[i]=i as u8;wl[i]=1;}
+            let r=wr[i] as usize;longest[r]=longest[r].max(wl[i]);
+        }
+        for i in 0..nj {if longest[wr[i] as usize]>20 {wind_locked[i]=true;}}
+        let mut unsafe_chain=[false;255];let mut wind_depth=[0u8;255];
+        for i in 0..nj {let p=fj[i].0;unsafe_chain[i]=fk[i]>4 || drive.get(i).copied().unwrap_or(255)!=255 || (p>=0&&unsafe_chain[p as usize]);
+            if p>=0 && fk[p as usize]<=4 && !wind_locked[p as usize] && !unsafe_chain[p as usize]{wind_depth[i]=wind_depth[p as usize].saturating_add(1);}
+        }
         heavy.resize(nj, None);
         let moods = mood_joints(&fj, &fk, &names, cloth.is_none() && NATIVE_CLOTH_FILE.lock().is_none());
         let (na, nc) = (names.len(), fc.len());
@@ -12978,7 +13081,10 @@ impl SpringSim {
                 pairs.push((cmap[c as usize], reach));
             }
             jmap[i] = joints.len() as u8;
+            let elastic=heavy[i].map_or(stiff,|h|spr_len(h.pull)+h.grav.abs());
+            let wind_step=envwind_next::joint_step(fk[i],len,elastic,heavy[i].is_some(),!wind_locked[i]&&!unsafe_chain[i],SPR_STEP)*envwind_next::chain_gain(wind_depth[i]);
             joints.push(SprJoint {
+                wind_step,
                 parent: if parent < 0 { -1 } else { jmap[parent as usize] as i16 },
                 anchor,
                 head,
@@ -13084,6 +13190,7 @@ impl SpringSim {
             return refuse(String::from("the private vertex stream does not hold the built vertices"));
         }
         let nj_ = joints.len();
+        let wind_eligible=joints.iter().any(|j|j.wind_step>0.)||cloth.as_ref().is_some_and(|c|c.wind_free.iter().any(|&x|x));
         let na_ = anchor_names.len();
         let (mut lo_deg, mut hi_deg) = (180.0f32, 0.0f32);
         for jt in &joints {
@@ -13120,6 +13227,7 @@ impl SpringSim {
             verts,
             joints,
             floor: None,
+            wind_air:None,wind_eligible,
             heavy_v: Vec::new(),
             light: None,
             cloth,
@@ -13133,6 +13241,7 @@ impl SpringSim {
             anchor_of,
             mood_m: alloc::vec![None; nj_],
             mood_firm: 1.0,
+            cosmetic_cadence:avatar_quality::Schedule::default(),
             finger_bad: 0,
             skel: 0,
             bind_p: Vec::new(),
@@ -13252,6 +13361,7 @@ impl SpringSim {
     fn cloth_do(&mut self, what: u8, anchors: &[SprXf], alpha: f32) {
         use core::sync::atomic::Ordering::Relaxed;
         let Some(mut c) = self.cloth.take() else { return };
+        c.wind_air=if what==0 {self.wind_air}else{None};
         let g = self.rel(anchors);
         let (pull, hold) = (9.81 * f32::from_bits(NATIVE_WEIGHT_PULL.load(Relaxed)), CLOTH_HOLD * f32::from_bits(NATIVE_CLOTH_HOLD.load(Relaxed)));
         match what {
@@ -13328,6 +13438,7 @@ impl SpringSim {
         let mut next = spr_add(cur, spr_mul(spr_sub(cur, prev), 1.0 - (jt.drag * dmul).clamp(0.0, 1.0)));
         next = spr_add(next, spr_mul(spr_mv(&par.m, self.moody(i, h.pull)), smul * SPR_STEP * firm));
         next[2] -= g * SPR_STEP * firm;
+        if let Some(air)=self.wind_air {if jt.wind_step>0. {next=spr_add(next,spr_mul(air,jt.wind_step*smul.clamp(0.05,1.0)));}}
         let mut u = spr_unit(spr_sub(next, head)).unwrap_or(d0);
         u = spr_clear(u, head, jt.len, &self.pairs[jt.p0 as usize..(jt.p0 + jt.pn) as usize], cw);
         self.heavy_end(jt, h, head, d0, u)
@@ -13568,8 +13679,18 @@ impl SpringSim {
             let drag = (jt.drag * dmul).clamp(0.0, 1.0);
             let (cur, prev) = (self.cur[i], self.prev[i]);
             let mut next = spr_add(cur, spr_mul(spr_sub(cur, prev), 1.0 - drag));
-            next = spr_add(next, spr_mul(aim, jt.stiff * smul * SPR_STEP));
+            // Wind leans the equilibrium of eligible free joints. The original aim
+            // still governs collisions and the authored cone limit below.
+            let wind_aim = if let Some(air) = self.wind_air.filter(|_| jt.wind_step > 0.) {
+                let tangent = spr_sub(air, spr_mul(aim, spr_dot(air, aim)));
+                let offset = spr_mul(tangent, 0.60);
+                let len = spr_len(offset);
+                let offset = if len > 0.60 { spr_mul(offset, 0.60 / len) } else { offset };
+                spr_unit(spr_add(aim, offset)).unwrap_or(aim)
+            } else { aim };
+            next = spr_add(next, spr_mul(wind_aim, jt.stiff * smul * SPR_STEP));
             next = spr_add(next, spr_mul(jt.gdir, jt.gpow * SPR_STEP));
+            if let Some(air)=self.wind_air {if jt.wind_step>0. {next=spr_add(next,spr_mul(air,jt.wind_step*smul.clamp(0.05,1.0)));}}
             let mut u = spr_unit(spr_sub(next, head)).unwrap_or(d0);
             next = spr_add(head, spr_mul(u, jt.len));
             for p in jt.p0..jt.p0 + jt.pn {
@@ -13634,7 +13755,7 @@ impl SpringSim {
     }
 
     /// Moves every spring vertex by its joints' swing, relative to their anchors, into `out`.
-    fn output(&mut self, anchors: &[SprXf]) -> bool {
+    fn output(&mut self, anchors: &[SprXf], now: u64, skel: usize) -> bool {
         let g = self.rel(anchors);
         self.out.copy_from_slice(&self.rest);
         let max_q = [16_777_215i64, 16_777_215, 65_535];
@@ -13646,7 +13767,7 @@ impl SpringSim {
             return false;
         }
         if let Some(l) = self.light.as_mut() {
-            l.turn(&g, &self.verts);
+            if self.cosmetic_cadence.stride==0 || self.cosmetic_cadence.refresh{l.turn(&g, &self.verts);}
         }
         let cloth = self.cloth_out(anchors, &g);
         if let Some(c) = self.cloth.as_mut() {
@@ -13675,7 +13796,9 @@ impl SpringSim {
             }
         }
         if !self.face_v.is_empty() {
-            face_add(&FACE_W.lock().0, &self.face_v, &self.face_r, &mut self.out);
+            let mut weights = FACE_W.lock().0;
+            weights[BREATH_CH] = breath_share(now, skel);
+            face_add(&weights, &self.face_v, &self.face_r, &mut self.out);
         }
         true
     }
@@ -13750,7 +13873,8 @@ impl SpringSim {
             return;
         }
         let now_xf = self.anchor_xf(1.0);
-        self.mood_set(&MOOD_NOW.lock());
+        let refresh=self.cosmetic_cadence.due(now,!self.live || gap>250);
+        if refresh {self.mood_set(&MOOD_NOW.lock());}else{self.mood_firm=MOOD_NOW.lock().firm;}
         let mut why = "";
         if !self.live {
             why = "start";
@@ -13789,6 +13913,7 @@ impl SpringSim {
             }
         }
         if !why.is_empty() {
+            self.wind_air=None;
             self.floor = None;
             self.floor_step(&now_xf, 0.0);
             self.rest_state(&now_xf);
@@ -13802,7 +13927,7 @@ impl SpringSim {
             if self.resets <= 4 || crate::debug::enabled() {
                 crate::log!("springs comp[{}]: reset ({why})", self.comp);
             }
-            if self.output(&now_xf) {
+            if self.output(&now_xf,now,skel) {
                 let _ = self.write();
             }
             return;
@@ -13837,7 +13962,7 @@ impl SpringSim {
         let alpha = if clamped { 1.0 } else { (self.acc / SPR_STEP).clamp(0.0, 1.0) };
         self.pose(&now_xf, alpha);
         self.cloth_do(2, &now_xf, alpha);
-        if !self.output(&now_xf) {
+        if !self.output(&now_xf,now,skel) {
             self.live = false;
             self.out.copy_from_slice(&self.rest);
             if let Some(l) = self.light.as_mut() {
@@ -13871,6 +13996,7 @@ impl SpringSim {
 }
 
 impl NativePedMeshSwap {
+    pub fn set_avatar_expressions(&mut self, v:[Option<f32>;5]) {self.si_gp_expression=v;}
     fn tick_springs(&mut self, ped: &Ped<'_>, now: u64) {
         if !self.parts.iter().any(|p| p.springs.is_some()) {
             return;
@@ -13890,10 +14016,18 @@ impl NativePedMeshSwap {
             shapes |= !s.face_v.is_empty();
             speech_caps |= s.speech_caps;
         }
-        game_face(skel, &view, now, shapes, speech_caps & 7 == 7, speech_caps & 24 == 24);
-        game_mood(skel, ped, now);
+        game_face(skel, &view, now, shapes, speech_caps & 7 == 7, speech_caps & 24 == 24, self.si_gp_expression);
+        game_mood(skel, ped, now, self.si_gp_expression);
+        let wind_force = self.env_air.frame_active(now);
+        if self.env_air.strength > 0. && self.exposure_log_due(4, now) {
+            let eligible_parts = self.parts.iter().filter(|part|
+                part.springs.as_ref().is_some_and(|spring| spring.wind_eligible)
+            ).count();
+            crate::log!("SI_EXPOSURE wind force entity={:#x} solver_air={wind_force:?} eligible_parts={eligible_parts}", self.entity);
+        }
         for part in &mut self.parts {
             if let Some(sp) = part.springs.as_mut() {
+                sp.wind_air=if sp.wind_eligible{wind_force}else{None};
                 sp.step(skel, &view, &e, now);
             }
         }
@@ -16215,17 +16349,32 @@ pub static NATIVE_FACE_GAZE: core::sync::atomic::AtomicU32 = core::sync::atomic:
 pub static NATIVE_FACES_FILE: viper_rt::sys::Mutex<Option<Vec<u8>>> = viper_rt::sys::Mutex::new(None);
 /// The game's jaw hinge of the character being ticked (degrees, f32 bits; NaN = not read).
 static GAME_JAW_DEG: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x7fc0_0000);
-const FACE_N: usize = 35;
+const FACE_N: usize = 36;
+const BREATH_CH: usize = 35;
 /// Fraction of speech pose supplied by authored full-mouth shapes, when present.
 pub static NATIVE_VISEME_MIX: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x3e80_0000); // 0.25
 
 /// The shapes, in the order `face_shares` gives them.
 const FACE_CH: [&str; FACE_N] = [
     "BlinkL", "BlinkR", "WideL", "WideR", "SquintL", "SquintR", "BrowDownL", "BrowDownR", "BrowInUpL", "BrowInUpR", "BrowOutUpL", "BrowOutUpR", "SmileL", "SmileR", "FrownL", "FrownR",
-    "StretchL", "StretchR", "Pucker", "Funnel", "UpperUpL", "UpperUpR", "LowerDownL", "LowerDownR", "CheekL", "CheekR", "SneerL", "SneerR", "Closed", "Press", "MouthL", "MouthR", "VisOpen", "VisSpread", "VisRound",
+    "StretchL", "StretchR", "Pucker", "Funnel", "UpperUpL", "UpperUpR", "LowerDownL", "LowerDownR", "CheekL", "CheekR", "SneerL", "SneerR", "Closed", "Press", "MouthL", "MouthR", "VisOpen", "VisSpread", "VisRound", "Breath",
 ];
 /// The shares of the character being ticked.
 struct FaceW([f32; FACE_N]);
+
+fn breath_share(now_ms: u64, skel: usize) -> f32 {
+    // The same skeleton phase keeps split drawables in sync and varies it across avatars.
+    const PERIOD: u64 = 4400;
+    const INHALE: f32 = 1600.0;
+    let offset = ((skel >> 4) as u64).wrapping_mul(97) % PERIOD;
+    let ms = ((now_ms % PERIOD + offset) % PERIOD) as f32;
+    let t = if ms < INHALE {
+        ms / INHALE
+    } else {
+        (PERIOD as f32 - ms) / (PERIOD as f32 - INHALE)
+    };
+    0.65 * t * t * (3.0 - 2.0 * t)
+}
 static FACE_W: viper_rt::sys::Mutex<FaceW> = viper_rt::sys::Mutex::new(FaceW([0.0; FACE_N]));
 
 /// The face file's points that lie on this part: `<stem>_faces.bin` = "MFAC", 1, model points, shapes C, points V, records R (u32 each);
@@ -16533,7 +16682,7 @@ fn face_find(skel: usize) -> Option<(usize, Vec<u32>, Vec<i16>)> {
 }
 
 /// Sets the shares for the character being ticked, and puts the game's lids, gaze and lip gap in place of the made-up ones.
-fn game_face(skel: usize, view: &crate::facial::SkeletonBufferView, now: u64, shapes: bool, has_visemes: bool, paired_lids: bool) {
+fn game_face(skel: usize, view: &crate::facial::SkeletonBufferView, now: u64, shapes: bool, has_visemes: bool, paired_lids: bool, si_gp: [Option<f32>;5]) {
     use core::sync::atomic::Ordering::Relaxed;
     let mut fw = FACE_W.lock();
     fw.0 = [0.0; FACE_N];
@@ -16587,7 +16736,7 @@ fn game_face(skel: usize, view: &crate::facial::SkeletonBufferView, now: u64, sh
     }
     f.mix = if on { (f.mix + dt / 0.25).min(1.0) } else { (f.mix - dt / 0.25).max(0.0) };
     let mix = f.mix;
-    let gain = f32::from_bits(NATIVE_FACE_GAIN.load(Relaxed));
+    let gain = si_gp[0].unwrap_or_else(|| f32::from_bits(NATIVE_FACE_GAIN.load(Relaxed)));
     for i in 0..FACE_N {
         fw.0[i] = c01(f.w[i] * if i < 2 { 1.0 } else { gain }) * mix;
         f.max[i] = f.max[i].max(fw.0[i]);
@@ -16615,11 +16764,11 @@ fn game_face(skel: usize, view: &crate::facial::SkeletonBufferView, now: u64, sh
     // old face sample dominate the existing fallback jaw when the facial bones disappear.
     if f.good != 0 && mix > 0.0 {
         let confidence = speech_fresh(now.saturating_sub(f.good));
-        let strength = f32::from_bits(NATIVE_FACE_MOUTH.load(Relaxed));
+        let strength = si_gp[1].unwrap_or_else(|| f32::from_bits(NATIVE_FACE_MOUTH.load(Relaxed)));
         let strength = if strength.is_finite() { strength.clamp(0.0, 3.0) } else { 1.0 };
         let open = (mouth_open(deg, f.gap, f.held) * strength).clamp(0.0, 25.0);
         let (replace, vis) = if has_visemes {
-            speech_mix(open, f.gap, f.w[16].max(f.w[17]) / 0.7, f.w[18] + f.w[19], f32::from_bits(NATIVE_VISEME_MIX.load(Relaxed)))
+            speech_mix(open, f.gap, f.w[16].max(f.w[17]) / 0.7, f.w[18] + f.w[19], si_gp[2].unwrap_or_else(|| f32::from_bits(NATIVE_VISEME_MIX.load(Relaxed))))
         } else { (0.0, [0.0; 3]) };
         // Expression gains and jaw gain remain separately adjustable. A complete pose is
         // traded against the same share of legacy lip/jaw motion; brows, eyes and cheeks
@@ -17617,6 +17766,9 @@ fn glow_texture(g: &Game<'_>, key: &str) -> Result<Option<usize>, ()> {
         st.push((String::from(key), t.ok_or(())?));
     }
     let Some(t) = st.iter().find(|t| t.0 == key).map(|t| t.1) else { return Err(()) };
+    checked_owned_texture_view(g,t).map(|x|x.map(|r|r.1))
+}
+fn checked_owned_texture_view(g:&Game<'_>,t:RuntimeTexture)->Result<Option<(usize,usize)>,()>{
     if !t.is_ready(g) {
         return Ok(None);
     }
@@ -17630,7 +17782,7 @@ fn glow_texture(g: &Game<'_>, key: &str) -> Result<Option<usize>, ()> {
         crate::log!("glow: texture {p:#x} has no usable view ({view:#x})");
         return Err(());
     }
-    Ok(Some(view))
+    Ok(Some((p,view)))
 }
 
 /// A glowing material on template `tpl` with the textures of skin material `src`.
@@ -18262,4 +18414,531 @@ pub fn groups(corners:&[(V,Option<V>)])->(Vec<u32>,Vec<V>,usize) {
 }
 
 
+}
+
+// Stand-In: weather estimates a shared outdoor breeze; no game wind vector is available.
+// No allocations, entity reads, random state or per-vertex work in this module.
+mod envwind_next {
+    pub type V = [f32;3];
+    pub const ZERO: V = [0.0;3];
+    pub const SENSE_MS:u64=80;
+    pub const EXPOSURE_MS:u64=400;
+    pub const MAX_GAP:u64=250;
+    pub fn finite(v:V)->bool {v.iter().all(|x|x.is_finite())}
+    fn sized(v:V,cap:f32)->V {
+        let l2=v.iter().map(|x|x*x).sum::<f32>();
+        if !l2.is_finite(){return ZERO}
+        if l2>cap*cap {let k=cap/super::spr_sqrt(l2);v.map(|x|x*k)}else{v}
+    }
+    fn wave(now:u64,period:u64,offset:u64)->f32 {
+        let t=((now%period+offset)%period) as f32/period as f32;
+        let x=1.0-(2.0*t-1.0).abs();
+        2.0*x*x*(3.0-2.0*x)-1.0
+    }
+    // Same weather and clock = same world breeze for every avatar, not per-part noise.
+    pub fn ambient(now:u64, speed:f32)->V {
+        if !speed.is_finite() || speed<=0.0{return ZERO}
+        let g=(0.70+0.19*wave(now,7300,1250)+0.11*wave(now,3100,450))*speed.min(10.0);
+        [g*(0.56+0.62*wave(now,39800,2340)),g*(0.37+0.62*wave(now,27100,3900)),g*0.055*wave(now,6900,1500)]
+    }
+    // Named 1.0.2.1 weather.xml entries, verified against the Kerosene catalog.
+    // Values are Stand-In exposure coefficients, not native precipitation rates.
+    pub(super) fn rdna_weather(hash: u32) -> Option<(f32, f32)> {
+        match hash {
+            0xcf3a0f21|0x8063d721|0x57f53c65|0x4c624f34|0x744768b7|0x5ebc0df0|0x9033ff87|0xe7392360|0x4965bb04|0x065b91ae|0xc8702166|0x84afb8dc|0x03b6a39b|0x5c46ef51|0xa710cc6b|0xa12d089e|0x03f7cf58|0xb6d609db|0x939fde02|0x194e77f6|0xf0d2dfee|0xa16949be|0x8c065e51|0x0f245231|0xa0730cc0|0x1fef95b5|0x73e28c8a|0x43f7d610|0x5f207315|0xa981634b|0x4329ef95|0xe6bd6234 => Some((0.00, 2.10)),
+            0x1a537e25|0x42e1b4e4|0x7fd1ed76|0x67523c6f|0x748a55e2 => Some((0.31, 3.30)),
+            0x45fe30ac|0x29fedf36|0xfb24bc2d|0x8a190ddb|0x36b0ae4d|0xffd5d8b7|0x15e652cd|0x33001e02|0x28591695|0x4049fa3a|0xabf218ce|0xc804e97e|0x414ea9a1|0xc9fdcc1f|0x09a18f8e|0x8a3bc54c|0xd7247f6a|0x01596b6e|0x4686f736|0x92b2c984 => Some((0.62, 4.40)),
+            0x4c70f697|0x5f161be1|0x69826357|0x638b5a04|0x58882776|0x3fd1fe72 => Some((0.84, 5.30)),
+            0x2f55e2be|0x53c9e2f1|0xb277204a|0x2fa24e77 => Some((0.92, 5.50)),
+            0xc989b7ca|0x06695aa4|0x03653f47|0x2ceddaa8|0xf5d36c70|0x48277893|0x504870d9|0x0b40af36|0x2392c7ac => Some((1.00, 8.00)),
+            0x65579a43|0xd3219601|0xcf40f840|0x84fd42dc|0x5b0fc684|0xce56f454|0x12704df4|0x437ddd7d => Some((0.72, 6.60)),
+            0xfa4d667f|0x770d508e|0xcae7fd46 => Some((1.00, 7.60)),
+            _ => None,
+        }
+    }
+
+    pub fn weather_speed(w:u32)->f32 {
+        if let Some((_, speed)) = rdna_weather(w) {return speed;}
+        use crate::weather::*;
+        match w { SUNNY=>1.8,CLEAR=>2.1,MISTY|FOG=>0.65,CLOUDS=>2.8,OVERCAST=>3.1,DARK_OVERCAST=>4.0,
+            DRIZZLE=>3.3,SHOWER=>4.4,RAIN=>5.5,THUNDER=>6.6,THUNDERSTORM=>7.6,HAIL=>6.7,HURRICANE|SANDSTORM=>9.0,_=>0.0 }
+    }
+    pub type Exposure=(u32,u32,f32,bool,bool); // previous, next, blend, interior, vehicle
+    #[derive(Clone,Copy,Default)]
+    pub struct SensorCache { pub last:Option<u64>, pub value:Option<Exposure> }
+    impl SensorCache {
+        pub fn due(&self,now:u64)->bool {self.last.is_none_or(|t|now<t || now-t>=EXPOSURE_MS)}
+    }
+    #[derive(Clone,Copy,Default)]
+    pub struct Air {pub strength:f32,pub last_sample:Option<u64>,last_frame:Option<u64>,last_pos:V,velocity:V,filtered:V}
+    impl Air {
+        pub fn configure(&mut self,on:bool,gain:f32) {
+            let next=if on && gain.is_finite(){gain.clamp(0.,1.5)}else{0.};
+            if next<=0. && self.strength>0.{self.reset()}
+            self.strength=next;
+        }
+        pub fn reset(&mut self){let gain=self.strength;*self=Self::default();self.strength=gain;}
+        pub fn frame_active(&self, now:u64)->Option<V>{
+            if self.strength<=0. || self.last_frame!=Some(now) || self.filtered==ZERO {None}else{Some(self.filtered)}
+        }
+        pub fn motion_due(&self,now:u64)->bool{self.last_sample.is_none_or(|t|now<t||now-t>=SENSE_MS)}
+        /// Records *measured* world velocity, not d(position)/dt. Position only rejects warps.
+        pub fn motion(&mut self,now:u64, pos:V,vel:V)->bool{
+            if !finite(pos)||!finite(vel)||vel.iter().any(|v|v.abs()>120.) {self.reset();return false}
+            let broken=self.last_sample.is_none_or(|t|{
+                if now<t||now-t>MAX_GAP{return true}
+                let dt=(now-t) as f32*0.001;
+                let dist2=(0..3).map(|k|(pos[k]-self.last_pos[k])*(pos[k]-self.last_pos[k])).sum::<f32>();
+                // A measured fast fall is valid motion. Reject displacement inconsistent with the reported speed.
+                let speed = super::spr_sqrt(vel.iter().map(|v| v*v).sum::<f32>());
+                let allowed = 1.75 + speed.max(14.)*dt;
+                dist2 > allowed*allowed
+            });
+            if broken {self.reset()}
+            self.last_sample=Some(now);self.last_pos=pos;
+            // Vertical speed matters for a jump, but should not stand fur on end in a fall.
+            self.velocity=sized([vel[0],vel[1],0.35*vel[2]],10.0);
+            if broken{self.last_frame=Some(now)}
+            broken
+        }
+        pub fn tick(&mut self,now:u64,exposure:Option<Exposure>){
+            if self.strength<=0.{return}
+            let Some((from,to,blend,indoors,vehicle))=exposure else {self.reset();return};
+            if vehicle||!blend.is_finite(){self.reset();return}
+            let Some(t)=self.last_frame else {self.last_frame=Some(now);return};
+            if now<t || now-t>MAX_GAP || self.last_sample.is_none_or(|s|now<s || now-s>MAX_GAP) {self.reset();return}
+            let dt=(now-t) as f32*0.001; self.last_frame=Some(now);
+            if dt<=0.{return}
+            let a=if indoors{ZERO}else{
+                let v=weather_speed(from);ambient(now,v+(weather_speed(to)-v)*blend.clamp(0.,1.))
+            };
+            // Normalised relative air: a fast sprint reaches about one unit. Exposure is smoothed
+            // over ~180 ms; vehicle/cutscene/replacement/teleport suspensions clear it immediately.
+            let target=sized([0,1,2].map(|k|(a[k]-self.velocity[k])/8.),1.).map(|x|x*self.strength);
+            let k=dt/(0.18+dt);
+            self.filtered=[0,1,2].map(|i|self.filtered[i]+(target[i]-self.filtered[i])*k);
+            if target==ZERO && self.filtered.iter().all(|x|x.abs()<0.00015){self.filtered=ZERO}
+        }
+    }
+    /// Tip increment per fixed step per unit of filtered air, modulated by the existing elastic scale.
+    /// Zero for unauthored kinds, unsafe aliases, pins, their ancestors, face and finger channels.
+    pub fn joint_step(kind:u8,l:f32,elastic:f32,heavy:bool,eligible:bool,dt:f32)->f32{
+        if !eligible || !l.is_finite() || !elastic.is_finite() || l<=0.0001 || !dt.is_finite() || dt<=0.{return 0.}
+        let ratio=match kind{0=>0.14,1=>0.23,2=>0.53,3=>0.30,4=>0.13,_=>return 0.};
+        // Weighted wing/tail solver uses its own restoring force, not VRM's joint.stiff.
+        let r=if heavy{ratio*0.60}else if kind==4{ratio}else{ratio*1.45};
+        (elastic.abs().clamp(0.05,5.0)*r*dt).min(l.clamp(0.,0.7)*if heavy{0.035}else{0.072})
+    }
+    // Long chains inherit motion from ancestors: decay the per-link EXTRA load rather than
+    // amplifying a 50-link tail or a hair strand fifty times. Computed only at import.
+    pub fn chain_gain(depth:u8)->f32{let x=1.0+0.32*(depth as f32);1.0/(x*x)}
+    /// The cloth integrator takes acceleration in m/s^2, unlike the native joint integrators.
+    pub fn cloth_delta(air:V,dt2:f32)->V {air.map(|x|x*(2.8*dt2))}
+}
+
+impl NativePedMeshSwap {
+    fn exposure_log_due(&mut self, lane: usize, now: u64) -> bool {
+        let last = &mut self.exposure_log_at[lane];
+        if last.is_some_and(|t| now >= t && now - t < 5000) { return false; }
+        *last = Some(now);
+        true
+    }
+
+    pub fn log_exposure_profile(
+        &mut self, now: u64, asset: &str, slot: Option<usize>, stamp: bool,
+        wind: Option<bool>, strength: Option<f32>, wet: Option<f32>,
+    ) {
+        if self.exposure_log_due(0, now) {
+            crate::log!("SI_EXPOSURE profile entity={:#x} asset={asset} slot={slot:?} stamped={stamp} wind={wind:?} strength={strength:?} wet={wet:?}", self.entity);
+        }
+    }
+
+    /// Per-installed-avatar option. Missing profile, NaN, zero strength, or an explicit disable is off.
+    pub fn set_avatar_wind(&mut self,enabled:bool,strength:f32){self.env_air.configure(enabled,strength);}
+    /// Read-only, bounded per-ped cache shared by opt-in visuals and physics; never changes game weather.
+    pub fn avatar_environment_sample(&mut self,g:&Game<'_>,ped:&Ped<'_>,now:u64)->Option<envwind_next::Exposure>{
+        if self.entity!=ped.entity().address(){return None}
+        if self.env_exposure.due(now) {
+            self.env_exposure.last=Some(now);
+            self.env_exposure.value=(||{
+                let interior=match ped.entity().interior() {
+                    Ok(value) => value.is_some(),
+                    Err(err) => {
+                        if self.exposure_log_due(1, now) { crate::log!("SI_EXPOSURE sensor entity={:#x} rejected: interior query {:?}", self.entity, err); }
+                        return None;
+                    }
+                };
+                let vehicle=match ped.vehicle() {
+                    Ok(value) => value.is_some(),
+                    Err(err) => {
+                        if self.exposure_log_due(1, now) { crate::log!("SI_EXPOSURE sensor entity={:#x} rejected: vehicle query {:?}", self.entity, err); }
+                        return None;
+                    }
+                };
+                let w=g.weather_state();
+                if self.exposure_log_due(1, now) {
+                    crate::log!("SI_EXPOSURE sensor entity={:#x} from={:#010x} to={:#010x} blend={:?} interior={interior} vehicle={vehicle}", self.entity,w.from,w.to,w.blend);
+                }
+                // Unknown weather IDs are not guessed. A finite unknown->unknown blend still permits
+                // real motion-relative air but has zero ambient breeze and no implied precipitation.
+                w.blend.is_finite().then_some((w.from,w.to,w.blend.clamp(0.,1.),interior,vehicle))
+            })();
+        }
+        self.env_exposure.value
+    }
+    /// Two-wheel vehicles use the same distinction as the existing wing pose code.
+    fn wind_exposure<'g>(
+        &mut self, g:&Game<'_>, ped:&'g Ped<'g>, now:u64,
+    ) -> (Option<envwind_next::Exposure>, Option<crate::Vehicle<'g>>) {
+        let sample = self.avatar_environment_sample(g,ped,now);
+        if !sample.is_some_and(|(_,_,_,_,vehicle)|vehicle) {return (sample,None);}
+        let bike = ped.vehicle().ok().flatten().filter(|v|v.wheel_count().ok()==Some(2));
+        let outside = sample.map(|(a,b,x,interior,vehicle)|(a,b,x,interior,vehicle && bike.is_none()));
+        (outside,bike)
+    }
+
+    pub fn sample_avatar_wind(&mut self,g:&Game<'_>,ped:&Ped<'_>,now:u64,allowed:bool) {
+        use core::sync::atomic::Ordering::Relaxed;
+        if self.env_air.strength<=0. {return}
+        let trace = self.exposure_log_due(2, now);
+        if !allowed || self.entity!=ped.entity().address() || !NATIVE_SPRINGS.load(Relaxed) || SPRINGS_FAR.load(Relaxed) {
+            if trace { crate::log!("SI_EXPOSURE wind entity={:#x} skipped: scene/entity/springs/far gate (allowed={allowed} same_entity={} springs={} far={})", self.entity,self.entity==ped.entity().address(),NATIVE_SPRINGS.load(Relaxed),SPRINGS_FAR.load(Relaxed)); }
+            self.env_air.reset();return
+        }
+        if !self.parts.iter().filter_map(|p|p.springs.as_ref()).any(|s|s.wind_eligible && (s.last==0||now.saturating_sub(s.last)>=12)){if trace { crate::log!("SI_EXPOSURE wind entity={:#x} skipped: no eligible spring update",self.entity); } return}
+        let (mut sensed,bike)=self.wind_exposure(g,ped,now);
+        if sensed.is_none_or(|(_,_,_,_,vehicle)|vehicle){if trace { crate::log!("SI_EXPOSURE wind entity={:#x} skipped: unavailable exposure or vehicle {sensed:?}",self.entity); } self.env_air.reset();return}
+        if self.env_air.motion_due(now) {
+            let velocity = match bike { Some(ref v) => v.velocity(), None => ped.entity().velocity() };
+            let (Ok(p),Ok(v))=(ped.position(),velocity)else{self.env_air.reset();return};
+            let prior=self.env_air.last_sample.is_some();
+            let warp=self.env_air.motion(now,[p.x,p.y,p.z],[v.x,v.y,v.z]);
+            if warp && prior {self.env_exposure.last=None;sensed=self.wind_exposure(g,ped,now).0;}
+        }
+        self.env_air.tick(now,sensed);
+        if trace { crate::log!("SI_EXPOSURE wind entity={:#x} sampled exposure={sensed:?} two_wheel={}",self.entity,bike.is_some()); }
+    }
+}
+
+
+mod avatar_quality{
+// Camera distance is scaled by vertical FOV; cinematic closeups and player always full quality.
+pub fn interval(enabled:bool,npc:bool,scene:bool,cam:[f32;3],ped:[f32;3],fov:f32)->u64{
+    if !enabled || !npc || scene || !fov.is_finite() || !(35.0..=110.0).contains(&fov) ||
+        !cam.iter().chain(ped.iter()).all(|x|x.is_finite() && x.abs()<100000.) {return 0;}
+    let a=cam[0]-ped[0];let b=cam[1]-ped[1];let c=cam[2]-ped[2];
+    let d2=a*a+b*b+c*c;
+    // Never attenuate within 6 metres, even at very wide angles.
+    let scale=(60./fov).max(1.);
+    if d2>=(18.*scale)*(18.*scale){64}
+    else if d2>=(6.*scale)*(6.*scale){33}
+    else{0}
+}
+#[derive(Default)]pub struct Schedule {pub stride:u64, next:u64, prev:u64, pub refresh:bool}
+impl Schedule{
+    pub fn due(&mut self,now:u64,reset:bool)->bool{
+        let ok=reset || self.stride==0 || self.prev!=self.stride || now>=self.next || self.next.saturating_sub(now)>self.stride;
+        self.prev=self.stride;self.refresh=ok;if ok{self.next=now.saturating_add(self.stride)}ok
+    }
+}
+
+}
+
+impl NativePedMeshSwap{
+    fn tick_adaptive_quality(&mut self,npc:bool,scene:bool,cam:[f32;3],fov:f32,at:Option<[f32;3]>){
+        let stride=at.map_or(0,|p|avatar_quality::interval(self.adaptive_secondary,npc,scene,cam,p,fov));
+        if stride==self.adaptive_last{return;}
+        self.adaptive_last=stride;
+        for p in &mut self.parts{
+            if let Some(sp)=p.springs.as_mut(){
+                // Never decimate an arm membrane; never change spring integration, anchors, face or their output.
+                sp.cosmetic_cadence.stride=if sp.cloth.is_some(){0}else{stride};
+            }
+        }
+    }
+}
+
+mod weather_response{
+// Stand-In: cosmetic exposure only. No game weather or physics is written.
+pub const TIERS: [(f32,f32);3]=[(0.10,0.05),(0.51,0.45),(0.84,0.78)];
+#[derive(Default)]
+pub struct WetState { pub level:f32,pub tier:u8, pub last:u64, pos:Option<[f32;3]> }
+pub fn gain(v:f32)->f32 {if v.is_finite(){v.clamp(0.,1.)}else{0.}}
+pub fn advance_tier(level:f32,mut t:u8)->u8{
+    t=t.min(3);while t<3 && level>=TIERS[t as usize].0 {t+=1;}
+    while t>0 && level<=TIERS[t as usize-1].1 {t-=1;}t
+}
+impl WetState{
+    pub fn step(&mut self, now:u64, pos:Option<[f32;3]>, rain:f32, in_water:bool, strength:f32)->u8 {
+        let p=pos.filter(|p|p.iter().all(|v|v.is_finite()));
+        let reset=self.last==0 || now<self.last || now.saturating_sub(self.last)>2500 ||
+            p.zip(self.pos).map_or(true,|(a,b)| (a[0]-b[0])*(a[0]-b[0])+(a[1]-b[1])*(a[1]-b[1])+(a[2]-b[2])*(a[2]-b[2])>625.);
+        let strength = gain(strength);
+        if reset || strength == 0. { self.level=0.; self.tier=0; }
+        if strength > 0. && p.is_some() && in_water {
+            self.level = self.level.max(strength);
+        } else if !reset && strength > 0. {
+            let dt=now.saturating_sub(self.last).min(750) as f32*0.001;
+            let target=gain(rain)*strength;
+            if target>self.level {self.level=(self.level+dt/11.).min(target)}
+            else{self.level=(self.level-dt/40.).max(target)}
+        }
+        self.tier=advance_tier(self.level,self.tier);
+        self.pos=p;self.last=now;self.tier
+    }
+}
+pub fn project_rain(sample:Option<(u32,u32,f32,bool,bool)>)->f32{
+    use crate::weather::*;
+    fn strength(k:u32)->Option<f32>{
+        if let Some((rain, _)) = super::envwind_next::rdna_weather(k) {return Some(rain);}
+        Some(match k{
+        SUNNY|CLEAR|MISTY|FOG|CLOUDS|OVERCAST|DARK_OVERCAST|SANDSTORM=>0.,
+        DRIZZLE=>0.31,SHOWER=>0.62,RAIN=>0.92,THUNDER=>0.62,THUNDERSTORM|HURRICANE=>1.,HAIL=>0.55,
+        _=>return None,
+    })}
+    let Some((a,b,x,false,false))=sample else{return 0.};
+    if !x.is_finite() || !(0.0..=1.0).contains(&x){return 0.;}
+    match(strength(a),strength(b)){(Some(p),Some(q))=>p+(q-p)*x,
+        (Some(p),_) if x==0.=>p,(_,Some(q)) if x==1.=>q,_=>0.}
+}
+// A different current texture is never ours. Preserve the last good tier during async loading,
+// but fail dry for unavailable/failed variants and for a shader claimed by the other character.
+pub fn choose_surface(base:(usize,usize),wanted:Option<(usize,usize)>,current:usize,owned_wet:bool,shared:bool,pending:bool)->Option<(usize,usize)>{
+    if current!=base.1 && !owned_wet{return None;}
+    if shared{return Some(base);}
+    match wanted{Some(t)=>Some(t),None if pending=>None,None=>Some(base)}
+}
+
+}
+#[derive(Default)]
+struct AvatarWeather {
+    strength:f32, ever:bool, checked:u64, wet:weather_response::WetState, base_checked:Option<RuntimeTexture>,
+    // 0 ungated, 1 validated DDS, 2 validated raw, 255 unsupported. Session assets are immutable.
+    kind:u8, dims:(u32,u32), tried:[bool;3], maps:[Option<RuntimeTexture>;3],
+    noted:u8, restore_now:bool,last_glow:u32,last_test:u32,
+    soaked_color:Option<RuntimeTexture>, soaked_requested:bool,
+}
+// Request slots are not reclaimed while live shaders may still reference their views.
+// The hard ceiling bounds new mappings/uploads to two complete avatars per session.
+static AVATAR_RAIN_MAPS:viper_rt::sys::Mutex<Vec<(String,Option<RuntimeTexture>)>>=viper_rt::sys::Mutex::new(Vec::new());
+static AVATAR_SOAKED_MAPS:viper_rt::sys::Mutex<Vec<(String,RuntimeTexture)>>=viper_rt::sys::Mutex::new(Vec::new());
+
+fn soaked_request(g:&Game<'_>,stem:&str)->Option<RuntimeTexture>{
+    use core::sync::atomic::Ordering::Relaxed;
+    if !NATIVE_DDS.load(Relaxed) || DDS_BROKEN.load(Relaxed) {return None;}
+    let path=alloc::format!("{stem}_soaked.dds");
+    let mut all=AVATAR_SOAKED_MAPS.lock();
+    if let Some((_,r))=all.iter().find(|(key,_)|key==&path){return Some(*r);}
+    if all.len()>=2{return None;}
+    let dry=crate::textures::dds_file(&alloc::format!("{stem}.dds"))?;
+    let wet=crate::textures::dds_file(&path)?;
+    if dry.bc5 || wet.bc5 || (wet.width,wet.height)!=(dry.width,dry.height){return None;}
+    let key=alloc::format!("standin_soaked_{}",all.len());
+    let rt=g.create_dds(&key,&path).ok()?;
+    all.push((path,rt));
+    Some(rt)
+}
+
+fn rain_read(path:&str,max:usize)->Option<Vec<u8>>{
+    let wide:Vec<u16>=path.encode_utf16().collect();
+    viper_rt::sys::read_file(&viper_rt::sys::WidePath::join(&[&wide],""),max)
+}
+fn rain_cap(stem:&str)->Option<(u8,u32,u32)>{
+    let b=rain_read(&alloc::format!("{stem}_weather.bin"),144)?;
+    if b.len()!=144 || b.get(0..4)!=Some(&b"SWET"[..]) || b[4]!=1 || b[6]!=0 || b[7]!=0{return None;}
+    let w=u32::from_le_bytes(b[8..12].try_into().ok()?);let h=u32::from_le_bytes(b[12..16].try_into().ok()?);
+    let ok=match b[5]{1=>[w,h].iter().all(|v|v.is_power_of_two() && (4..=2048).contains(v)),2=>(1..=256).contains(&w)&&(1..=256).contains(&h),_=>false};
+    ok.then_some((b[5],w,h))
+}
+fn rain_request(g:&Game<'_>,stem:&str,i:usize,kind:u8,d:(u32,u32))->Option<RuntimeTexture>{
+    if !(1..=3).contains(&i){return None;}
+    let path=alloc::format!("{stem}_wet{i}.{}",if kind==1{"dds"}else{"tex"});
+    let mut all=AVATAR_RAIN_MAPS.lock();
+    if let Some(e)=all.iter().find(|e|e.0==path){return e.1;}
+    if all.len()>=6{return None;}
+    let name=alloc::format!("standin_rain_{:x}_{}",viper_rt::sys::now_ms()&0xffffffff,all.len());
+    let t=if kind==1{
+        if !NATIVE_DDS.load(core::sync::atomic::Ordering::Relaxed) || DDS_BROKEN.load(core::sync::atomic::Ordering::Relaxed){return None;}
+        let f=crate::textures::dds_file(&path)?;
+        if f.bc5 || (f.width,f.height)!=d {return None;} g.create_dds(&name,&path).ok()
+    }else if kind==2{
+        // Raw fallback is bounded at a 256² authored surface. No full-size DDS decode on the game thread.
+        let bytes=rain_read(&path,8+256*256*4)?;
+        if bytes.len()!=8+d.0 as usize*d.1 as usize*4 || bytes[0..4]!=d.0.to_le_bytes() || bytes[4..8]!=d.1.to_le_bytes(){return None;}
+        g.create_texture(&name,d.0,d.1,&bytes[8..]).ok()
+    }else{None};
+    all.push((path,t));t
+}
+// This is the same, checked runtime texture-to-view path used in glow_texture.
+// Use documented existing per-shader setter; never edit a global descriptor, texture or shader constant.
+fn rain_view(g:&Game<'_>,r:RuntimeTexture)->Option<(usize,usize)>{
+    checked_owned_texture_view(g,r).ok().flatten()
+}
+impl NativePedMeshSwap {
+    pub fn set_environment_profile(&mut self,wetness_strength:f32,adaptive_secondary:bool){
+        let next=weather_response::gain(wetness_strength);
+        if self.avatar_weather.strength>0. && next==0. {self.avatar_weather.restore_now=true;self.avatar_weather.checked=0;}
+        self.avatar_weather.strength=next;self.adaptive_secondary=adaptive_secondary;
+    }
+
+    fn rain_texture_slot(&self,sg:usize,hash:u32)->Option<(usize,u16,usize)>{
+        let shaders=watch_group_shaders(sg);
+        let [expected]=shaders.as_slice() else{return None;};
+        let (sh,slot,current)=Self::muspo_color(sg,0,hash)?;if sh!=*expected{return None;}
+        let original=self.tex_backup.slots.iter().any(|s|s.shader==sh && s.slot==slot && s.var_hash==hash);
+        let ours=self.glow.as_ref().is_some_and(|x|x.stage==4 && x.sgs==self.host_sgs && x.mats.iter().any(|m|!m.far && m.new.contains(&sh) &&
+            self.tex_backup.slots.iter().any(|s|s.shader==m.old && s.var_hash==hash)));
+        (original||ours).then_some((sh,slot,current))
+    }
+    fn rain_slots(&self,sg:usize)->Option<(usize,u16,usize)>{
+        self.rain_texture_slot(sg,nm::HASH_SPEC_TEX)
+    }
+
+    fn bind_soaked_color(&mut self,g:&Game<'_>,soaked:bool,peer_groups:&[usize])->bool{
+        let Some(dry)=self.pending_tex.and_then(|r|rain_view(g,r)) else{return false;};
+        if soaked && !self.avatar_weather.soaked_requested {
+            self.avatar_weather.soaked_requested=true;
+            if let Some(stem)=self.glow_path.strip_suffix("_e.tex"){
+                self.avatar_weather.soaked_color=soaked_request(g,stem);
+            }
+        }
+        let Some(wet)=self.avatar_weather.soaked_color.and_then(|r|rain_view(g,r)) else{return false;};
+        let (from,to)=if soaked {(dry,wet)}else{(wet,dry)};
+        let hash=nm::HASH_DIFFUSE_TEX;
+        let mut changed=false;
+        for &sg in &self.host_sgs{
+            if soaked && peer_groups.contains(&sg){continue;}
+            let Some((sh,slot,current))=self.rain_texture_slot(sg,hash) else{continue;};
+            if current!=from.1 || !set_shader_texture_by_hash(sg,hash,to.0) {continue;}
+            if Self::muspo_color(sg,0,hash)!=Some((sh,slot,to.1)){continue;}
+            OUR_VIEWS.add(to.1);
+            for check in &mut self.color_checks {
+                if check.0==sg && check.2==sh && check.3==hash && check.4==slot && check.5==from.1 {check.5=to.1;}
+            }
+            changed=true;
+        }
+        changed
+    }
+    fn rain_restore_active(&mut self,g:&Game<'_>){
+        if !self.tex_bound || self.color_wait!=0 || !self.is_live() || self.render_data_moved(){return;}
+        self.bind_soaked_color(g,false,&[]);
+        let Some(base)=self.pending_aux[1].and_then(|rt|rain_view(g,rt)) else{return;};
+        let variants=self.avatar_weather.maps.map(|r|r.and_then(|r|rain_view(g,r)));
+        for &sg in &self.host_sgs{
+            let Some((sh,slot,v))=self.rain_slots(sg) else {continue;};
+            if variants.iter().flatten().any(|x|x.1==v) && set_shader_texture_by_hash(sg,nm::HASH_SPEC_TEX,base.0) &&
+                Self::muspo_color(sg,0,nm::HASH_SPEC_TEX).is_some_and(|x|x==(sh,slot,base.1)){OUR_VIEWS.add(base.1);}
+        }
+        self.avatar_weather.restore_now=false;self.avatar_weather.checked=0;
+    }
+
+    fn avatar_water_contact(g: &Game<'_>, ped: &Ped<'_>) -> Option<bool> {
+        // RDNA 1.0.2.1 native catalog: IS_ENTITY_IN_WATER(Entity) -> BOOL.
+        const IS_ENTITY_IN_WATER: u64 = 0x53bb_98dc_221a_3eda;
+        let mut args = viper_rt::command::Args::new();
+        args.handle(ped.entity().handle().ok()?);
+        // SAFETY: one valid script handle, one result slot, read-only query.
+        let result = unsafe { g.call_by_hash(IS_ENTITY_IN_WATER, &args, 1) }?;
+        match result.u32() { 0 => Some(false), 1 => Some(true), _ => None }
+    }
+
+    /// Called only for a verified active swap and after texture binding/reveal. Never touches a different ped.
+    pub fn tick_avatar_environment(&mut self,g:&Game<'_>,ped:&Ped<'_>,now:u64,cam:[f32;3],fov:f32,npc:bool,scene:bool,peer_groups:&[usize]){
+        if !self.adaptive_secondary && self.adaptive_last==0 && self.avatar_weather.strength==0. && !self.avatar_weather.ever{return;}
+        if ped.entity().live().ok()!=Some(self.entity){return;}
+        // Always evaluate distance on return to a close view: never keep a far cadence on a camera cut.
+        let need_distance=self.adaptive_secondary && npc && !scene;
+        let weather_due=(self.avatar_weather.strength>0. || self.avatar_weather.ever) && (now<self.avatar_weather.checked || now.saturating_sub(self.avatar_weather.checked)>=250 || self.avatar_weather.checked==0);
+        if !need_distance && self.adaptive_last==0 && !weather_due{return;}
+        let at=if need_distance || weather_due {ped.position().ok().map(|p|[p.x,p.y,p.z])}else{None};
+        self.tick_adaptive_quality(npc,scene,cam,fov,at);
+        if !weather_due{return;}
+        self.avatar_weather.checked=now;
+        let trace = self.exposure_log_due(3, now);
+        macro_rules! rain_skip {
+            ($reason:literal) => {{
+                if trace { crate::log!("SI_EXPOSURE wet entity={:#x} skipped: {}",self.entity,$reason); }
+                return;
+            }};
+        }
+        if !self.tex_bound || self.color_wait!=0 || self.live_test!=0 || !self.is_live() || self.render_data_moved(){rain_skip!("texture not bound, swap moved, or still settling");}
+        // Limit to the editor's normal, validated character materials. Unsupported/external shaders stay unchanged.
+        let Some(stem)=self.glow_path.strip_suffix("_e.tex") else{rain_skip!("no supported texture stem");};
+        if stem.is_empty() || self.parts.len()!=2 || self.host_sgs.len()>4{rain_skip!("unsupported mesh part or shader group count");}
+        if self.avatar_weather.kind==0{
+            match rain_cap(stem){
+                Some((k,w,h))=>{self.avatar_weather.kind=k;self.avatar_weather.dims=(w,h);},
+                None=>{self.avatar_weather.kind=255;crate::log!("standin rain: no verified staged weather surfaces; dry surface kept");}
+            }
+        }
+        if self.avatar_weather.kind==255{rain_skip!("verified weather sidecars unavailable");}
+        let opt=self.avatar_weather.strength;
+        let sample=if !scene && opt>0.{self.avatar_environment_sample(g,ped,now)}else{None};
+        let rain = weather_response::project_rain(sample);
+        // Water contact is independent of rain and shelter, but a vehicle hull blocks it.
+        let water = if scene || opt <= 0. { Some(false) }
+            else { match ped.vehicle() {
+                Ok(None) => Self::avatar_water_contact(g, ped),
+                Ok(Some(_)) => Some(false),
+                Err(_) => None,
+            } };
+        let tier=self.avatar_weather.wet.step(now,at,rain,water == Some(true),opt) as usize;
+        if trace { crate::log!("SI_EXPOSURE wet entity={:#x} scene={scene} sample={sample:?} water={water:?} projected_rain={rain:.3} strength={opt:.2} tier={tier}",self.entity); }
+        if tier==0 && !self.avatar_weather.ever{return;}
+        let Some(dry_t)=self.pending_aux[1] else{return;};
+        let Some(base)=rain_view(g,dry_t) else{return;};
+        if self.avatar_weather.kind==1 && (!NATIVE_DDS.load(core::sync::atomic::Ordering::Relaxed) || DDS_BROKEN.load(core::sync::atomic::Ordering::Relaxed)){
+            if self.avatar_weather.ever {self.rain_restore_active(g);}self.avatar_weather.kind=255;return;
+        }
+        if self.avatar_weather.base_checked!=Some(dry_t){
+            let Some(dict)=dry_t.dict(g) else{return;};
+            let infos=dict.textures(g);let [dry]=infos.as_slice() else{return;};
+            if (dry.width as u32,dry.height as u32)!=self.avatar_weather.dims{return;}
+            self.avatar_weather.base_checked=Some(dry_t);
+        }
+        // No surface upload/bind on an unknown or shared shader. Resolve ownership at each bind.
+        let prior=self.avatar_weather.maps.map(|r|r.and_then(|r|rain_view(g,r)));
+        if !self.host_sgs.iter().any(|&sg|self.rain_slots(sg).is_some_and(|(_,_,v)|v==base.1 || prior.iter().flatten().any(|x|x.1==v))){return;}
+        if !self.host_sgs.iter().any(|sg|!peer_groups.contains(sg)) && !self.avatar_weather.ever{return;}
+        // Never let a transient wet original feed the glow/RT clone builder. Changes to glow
+        // normalize the active source first; once a verified active HD clone exists it can respond.
+        let want=GLOW_TEST.load(core::sync::atomic::Ordering::Relaxed);
+        if want!=0 && !self.glow.as_ref().is_some_and(|x|(x.stage==4 && x.shown==want && x.sgs==self.host_sgs) || x.stage==9){return;}
+        self.avatar_weather.last_glow=want;self.avatar_weather.last_test=LIVE_TEST.load(core::sync::atomic::Ordering::Relaxed);
+        if tier>0 && !self.avatar_weather.tried[tier-1]{
+            self.avatar_weather.tried[tier-1]=true;
+            let stem=self.glow_path.trim_end_matches("_e.tex");
+            self.avatar_weather.maps[tier-1]=rain_request(g,stem,tier,self.avatar_weather.kind,self.avatar_weather.dims);
+        }
+        let variants=self.avatar_weather.maps.map(|r|r.and_then(|r|rain_view(g,r)));
+        let desired=if tier==0 {Some(base)}else{variants[tier-1]};
+        let pending=tier>0 && desired.is_none() && self.avatar_weather.maps[tier-1].is_some_and(|r|!r.failed(g));
+        // Revalidate currently worn HD group, its only shader, local hash slot and current *specific avatar* view.
+        // Glow/diagnostic global settings never change. A foreign shader in a formerly owned group is not overwritten.
+        let mut bound=false;
+        for &sg in &self.host_sgs{
+            let Some((sh,slot,current))=self.rain_slots(sg) else{continue;};
+            let owned_wet=variants.iter().flatten().any(|x|x.1==current);
+            let Some(target)=weather_response::choose_surface(base,desired,current,owned_wet,peer_groups.contains(&sg),pending)else{continue;};
+            if target.1==current{continue;}
+            if set_shader_texture_by_hash(sg,nm::HASH_SPEC_TEX,target.0){
+                if Self::muspo_color(sg,0,nm::HASH_SPEC_TEX).is_some_and(|(s,q,v)|s==sh && q==slot && v==target.1){
+                    OUR_VIEWS.add(target.1);self.avatar_weather.ever|=target.1!=base.1;bound=true;
+                }
+            }
+        }
+        if tier < 2 {
+            self.bind_soaked_color(g,false,&[]);
+        } else if let Some(target)=desired {
+            if self.host_sgs.iter().any(|&sg|!peer_groups.contains(&sg) && self.rain_slots(sg).is_some_and(|(_,_,v)|v==target.1)) &&
+               self.bind_soaked_color(g,true,peer_groups) {
+                crate::log!("SI_EXPOSURE soaked color bound entity={:#x} tier={tier}",self.entity);
+            }
+        }
+        if trace { crate::log!("SI_EXPOSURE wet bind entity={:#x} tier={tier} ready={} pending={pending} changed={bound}",self.entity,desired.is_some()); }
+        if bound && self.avatar_weather.noted&(1u8<<tier)==0{
+            self.avatar_weather.noted|=1u8<<tier;
+            crate::log!("standin rain: avatar-local roughness tier {} verified, weather/shelter estimate",tier);
+        }
+    }
 }

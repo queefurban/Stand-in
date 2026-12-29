@@ -2,6 +2,8 @@
 
 Play GTA VI with your own avatar as Jason or Lucia. Stand-In turns a VRM file into a character the game can use: with fingers, face, swinging ears and tails, and wings that hang. Everything runs on your own PC and nothing is uploaded. Once a day it looks on GitHub for a newer version; you can turn that off in Settings.
 
+Stand-In 2.2.0 adds automatic breathing, rain and water response, wind on compatible spring chains, and a tabbed Avatar Studio inspector. Reconvert and reinstall existing avatars to add the breathing and soaked textures.
+
 It's made for humanoid avatars of any kind, furry ones above all, the way people have them for VRChat.
 
 ![Avatar Studio with a synthetic test model](docs/standin.png)

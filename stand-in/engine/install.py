@@ -11,10 +11,14 @@ import re
 import shutil
 import subprocess
 import time
+import tempfile
 
 KEY = {"lucia": "to", "jason": "jason_to"}
 PARTS = (".glb", ".tex", "_n.tex", "_s.tex", "_e.tex", ".dds", "_n.dds", "_s.dds", "_e.dds",
          "_springs.bin", "_hands.bin", "_faces.bin", "_weight.bin", "_cloth.bin", "_portrait.tex")
+import weather_surface
+import wet_color
+PARTS += weather_surface.EXTS + wet_color.EXTS
 NEEDED = (".glb", ".tex")
 TOML = "viper_model_replacement.toml"
 MODLOG = "viper-model-replacement.log"
@@ -34,15 +38,29 @@ def sha(path):
     return h.hexdigest()
 
 
-def running():
-    """Names of the programs that must be closed first."""
+def _standin_process_names(result):
+    import csv
+    from io import StringIO
+    unknown=["(the list of running programs couldn't be verified)"]
+    if result.returncode or not result.stdout:return unknown
     try:
-        out = subprocess.run(["tasklist", "/fo", "csv", "/nh"], capture_output=True, text=True, errors="replace",
-                             creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0), timeout=20).stdout.lower()
-    except (OSError, subprocess.SubprocessError):
-        return ["(the list of running programs couldn't be read)"]
-    names = {line.split('","')[0].strip('"') for line in out.splitlines() if line.startswith('"')}
-    return sorted(n for n in names if n == "vodka.exe" or n.startswith(("viper", "game_scarlett", "darner", "larp", "victory", "clancy")))
+        rows=list(csv.reader(StringIO(result.stdout.lstrip("\\ufeff")),strict=True))
+        if not rows or any(len(row)<5 or not row[0] or not row[1].strip().isdigit() for row in rows):return unknown
+    except (csv.Error, ValueError, TypeError):return unknown
+    prefixes=("game_scarlett","game_scarlet","vodka","viper","darner","tequila","larp","victory","clancy",
+              "gta6","gta 6","gta_vi","gtavi","gta-vi","rockstarlauncher","americaslauncher","americas",
+              "sixng","broadside","revictory","re victory","leonida","vicehook","vicemods","foxhound")
+    return sorted({row[0].strip().lower() for row in rows if row[0].strip().lower().startswith(prefixes)})
+
+def running():
+    """Names of the game, VIper, or launcher programs that block writes; unknown process lists block too."""
+    try:
+        exe=os.path.join(os.environ["SystemRoot"],"System32","tasklist.exe")
+        result=subprocess.run([exe, "/fo", "csv", "/nh"],capture_output=True,text=True,errors="replace",
+                              creationflags=getattr(subprocess,"CREATE_NO_WINDOW",0),timeout=20)
+        return _standin_process_names(result)
+    except (KeyError, OSError, subprocess.SubprocessError):
+        return ["(the list of running programs couldn't be verified)"]
 
 
 def is_game(folder):
@@ -91,6 +109,7 @@ def _line(raw, key):
     table, hits, pos = b"", [], 0
     for ln in raw.splitlines(keepends=True):
         s = ln.strip()
+        if not pos: s = s.removeprefix(b"\xef\xbb\xbf").lstrip()
         if s.startswith(b"["):
             table = s
         m = re.match(rb'^[ \t]*' + key.encode() + rb'[ \t]*=[ \t]*"([^"\r\n]*)"', ln)
@@ -182,7 +201,7 @@ class Installer:
         if b:
             raise InstallError(b)
 
-    def _set(self, key, value, expect=None):
+    def _set(self, key, value, expect=None, before_switch=None):
         """Changes the one value, leaving every other byte as it is. Returns (old value, backup file)."""
         with open(self.toml, "rb") as f:
             raw = f.read()
@@ -201,16 +220,38 @@ class Installer:
         shutil.copy2(self.toml, bak)
         if sha(bak) != hashlib.sha256(raw).hexdigest():
             raise InstallError("The settings file changed while it was being backed up, so nothing was changed.")
-        tmp = self.toml + ".standin-new"
-        with open(tmp, "wb") as f:
-            f.write(new)
-        os.replace(tmp, self.toml)
+        # A complete recovery entry (including backup name) must be durable before the
+        # configuration can point at new files. No fallible ledger write follows the swap.
+        tmp = None
+        try:
+            with tempfile.NamedTemporaryFile(dir=self.mods, prefix=".standin-toml-", suffix=".tmp", delete=False) as f:
+                tmp = f.name
+                f.write(new)
+                f.flush()
+                os.fsync(f.fileno())
+            if before_switch: before_switch(old, bak)
+            with open(self.toml, "rb") as f:
+                if f.read() != raw:
+                    raise InstallError("The settings file changed during preparation; those edits were left alone.")
+            os.replace(tmp, self.toml)
+            tmp = None
+        finally:
+            if tmp:
+                try: os.unlink(tmp)
+                except OSError: pass
         return old, bak
 
     def install(self, build, target, slug, avatar, stamp=""):
         self._guard()
         key = KEY[target]
         src = {p: os.path.join(build, "model" + p) for p in PARTS if os.path.isfile(os.path.join(build, "model" + p))}
+        # Manifest pins the exact dry surface and each optional weather file. Never install a partial or stale set.
+        stem_in_build = os.path.join(build, "model")
+        approved = weather_surface.ready_parts(stem_in_build)
+        if approved:
+            approved += wet_color.ready_parts(stem_in_build)
+        optional_wet = weather_surface.EXTS + wet_color.EXTS
+        src = {key: value for key, value in src.items() if key not in optional_wet or key in approved}
         for p in NEEDED:
             if p not in src:
                 raise InstallError("This avatar hasn't been converted yet.")
@@ -239,13 +280,42 @@ class Installer:
             self._guard()  # copying takes a moment: look again right before the switch
             with open(self.toml, "rb") as f:
                 entry["before"] = _line(f.read(), key)[2]
-            self._save(items + [entry])
+            recorded = False
+            def record_before_switch(old, backup):
+                nonlocal recorded
+                entry["before"], entry["backup"] = old, backup
+                self._save(items + [entry])
+                recorded = True
+                # The library may be on a different and slower disk. Check once more
+                # after that write, while the old config is still in effect.
+                self._guard()
             try:
-                entry["backup"] = self._set(key, value, expect=entry["before"])[1]
+                self._set(key, value, expect=entry["before"], before_switch=record_before_switch)
             except BaseException:
-                self._save(items)
+                if recorded:
+                    # Refuse to guess if a concurrent editor, or a failed filesystem,
+                    # has made our prepared assignment live. Never remove files it uses.
+                    try:
+                        with open(self.toml, "rb") as f:
+                            cfg = f.read()
+                        active = False
+                        for target_key in KEY.values():
+                            try: selected = _line(cfg, target_key)[2]
+                            except InstallError:
+                                # Current key must be readable; the other character may
+                                # legitimately not be configured. Fail closed on ambiguity.
+                                if target_key == key or re.search(rb"(?m)^[ \t]*" + target_key.encode() + rb"[ \t]*=", cfg): raise
+                                continue
+                            names = [os.path.basename(x.strip()).casefold() for x in selected.split(":",1)[-1].split("|")]
+                            if (stem + ".glb").casefold() in names: active = True
+                    except (OSError, UnicodeError, InstallError):
+                        active = True
+                    if active:
+                        made.clear()
+                        raise InstallError("The prepared avatar may now be selected. Its files and recovery record were kept; check Diagnostics before retrying.")
+                    # Do not overwrite another writer's unrelated library changes.
+                    if self._all() == items + [entry]: self._save(items)
                 raise
-            self._save(items + [entry])
         except BaseException as e:
             for d in made:
                 if os.path.exists(d):

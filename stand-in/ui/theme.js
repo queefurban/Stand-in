@@ -5,7 +5,7 @@
   const choices = ['system', 'light', 'dark'];
   const valid = value => choices.includes(value);
   const light = typeof matchMedia === 'function' ? matchMedia('(prefers-color-scheme: light)') : null;
-  let choice = 'system';
+  let choice = 'dark';
   try {
     // Stand-In starts on a different loopback port each time. Unlike localStorage,
     // this host-only cookie follows those ports. It contains only the UI palette.

@@ -171,10 +171,12 @@ def discover(v):
             if exists(m,i): names.setdefault(_norm(s),i)
     poses={}
     kinds={}
+    sources={}
     for key, choices in POSES.items():
         for presets, exact in choices:
             ordered=[_norm(nm) for nm in (*presets,*exact)]
             b=next((groups[nm] for nm in ordered if nm in groups), None)
+            source = "VRM expression group" if b else "Exact named shape"
             if not b:
                 # Don't match arbitrary bare vowels (body sliders can have those names). Only named
                 # visemes and VRM expression presets, not tracking-only MouthOpen or emo mouth corners.
@@ -186,6 +188,7 @@ def discover(v):
             if b:
                 poses[key]=b
                 kinds[key]="authored"
+                sources[key]=source
                 break
     @lru_cache(None)
     def role(which):
@@ -209,6 +212,7 @@ def discover(v):
         if out:
             poses[key]=[(m,t,w) for (m,t),w in out.items()]
             kinds[key]="components"
+            sources[key]="Recognized components"
     compose("happy",("smile",),(("smile",.65),("eye_happy",.2)))
     compose("sad",("frown",),(("frown",.65),("brow_sad",.55),("eye_sad",.45)))
     if role("snarl"):
@@ -220,7 +224,8 @@ def discover(v):
     # Mouth pose alone is speech, not surprise. Require independent eye/brow expression.
     compose("surprised",("mouth_open","eye_wide","brow_up"),(("mouth_open",.3),("eye_wide",.65),("brow_up",.45)))
     for key,binds in _private_clip_poses(v,moves).items():
-        poses[key]=binds;kinds[key]="clip"
+        poses[key]=binds;kinds[key]="clip";sources[key]="Local authored clip"
+    v._rig_pose_sources=sources
     v._studio_pose_kinds=kinds
     return poses
 

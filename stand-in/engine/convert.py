@@ -200,7 +200,11 @@ def import_model(v, job):
     springs.shape_offsets([m for m in meshes if armature_mod(m)], v.blink, "blink_d", log, "blink")
     if v.jaw() is None:
         springs.shape_offsets([m for m in meshes if armature_mod(m)], v.aa, "aa_d", log, "mouth shape")
-    face = springs.face_shapes([m for m in meshes if armature_mod(m)], v, log) if job["options"].get("face", True) else []
+    skinned = [m for m in meshes if armature_mod(m)]
+    face = springs.face_shapes(skinned, v, log) if job["options"].get("face", True) else []
+    breath = v.breathing()
+    if breath and springs.shape_offsets(skinned, breath, "breath_d", log, "authored breathing"):
+        face.append(("Breath", "breath_d", ""))
     defaults = v.default_shapes()
     for m in meshes:
         ks = m.data.shape_keys
@@ -1222,7 +1226,10 @@ def convert(job):
     room = OWN[target] if level == "light" else FULL
     sk = json.load(open(job["skeleton"], encoding="utf8"))
     L = {k: Vector(p) for k, p in sk["bones"].items()}
-    v = Vrm(job["vrm"])
+    # A queued job owns a frozen mapping; a sidecar saved after queueing cannot change these bytes.
+    v = Vrm(job["vrm"], rig_profile=job.get("rig_mapping"))
+    if v._rig_profile:
+        log(f"rig mapping: {len(v._rig_profile['bones'])} explicit humanoid bones, {len(v._rig_profile['poses'])} expression roles; source hash verified")
     log(f"{os.path.basename(job['vrm'])}: VRM {v.version}, for {target}, detail: {level}")
     if job.get("swing_from"):
         n = v.borrow_springs(Vrm(job["swing_from"]))
@@ -1365,6 +1372,7 @@ def convert(job):
     rig.widen(a, rig.parts(a))
     a.save(glb, at)
     counts = check(a, glb, at, body, room)
+    small.breathing(a, at, log)
 
     step(84, "Writing movement, face and fingers")
     for e in ("_springs", "_hands", "_faces", "_weight", "_cloth"):

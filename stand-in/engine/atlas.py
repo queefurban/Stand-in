@@ -519,6 +519,11 @@ def pack(out, log):
                     os.remove(os.path.join(out, f))
             return 0
         total += os.path.getsize(dst)
+    import weather_surface
+    import wet_color
+    stem = os.path.join(out, "model")
+    if weather_surface.build(stem, log=log):
+        total += sum(os.path.getsize(stem + suffix) for suffix in wet_color.build(stem, log))
     log(f"textures packed: {total / 1e6:.0f} MB")
     return round(total / 1e6, 1)
 

@@ -21,7 +21,16 @@ $mark = Join-Path $store 'installed.json'   # Stand-In reads the version here
 
 function Find-Files($root, $pattern) { if ($root -and (Test-Path -LiteralPath $root)) { Get-ChildItem -Path (Join-Path ([Management.Automation.WildcardPattern]::Escape($root)) $pattern) -ErrorAction SilentlyContinue } }
 function Join-And($l) { $l = @($l | Select-Object -Unique); if ($l.Count -gt 1) { "$($l[0..($l.Count - 2)] -join ', ') and $($l[-1])" } else { "$l" } }
-function Get-Sha($p) { if (Test-Path -LiteralPath $p -PathType Leaf) { (Get-FileHash -LiteralPath $p -Algorithm SHA256).Hash.ToLower() } else { '' } }
+function Get-Sha($p) {
+    if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { return '' }
+    $hash = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($p)
+        try { [BitConverter]::ToString($hash.ComputeHash($stream)).Replace('-', '').ToLowerInvariant() }
+        finally { $stream.Dispose() }
+    }
+    finally { $hash.Dispose() }
+}
 function Read-Text($p) { [IO.File]::ReadAllText($p, $utf8) }
 function Write-Bytes($p, [byte[]]$b) {
     # to a file next to it first, so a stop halfway never leaves half a file

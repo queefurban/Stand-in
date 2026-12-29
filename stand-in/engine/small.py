@@ -96,16 +96,92 @@ def hands(a, out, log):
     return n
 
 
+def fitted_breathing(a, at, log):
+    """Derive an inhale from the central torso of the fitted mesh."""
+    pelvis = at.get("Hips")
+    neck = at.get("Neck0", at.get("Head"))
+    if pelvis is None or neck is None:
+        log("breathing: missing torso landmarks")
+        return
+    height = neck[2] - pelvis[2]
+    if not np.isfinite(height) or height < 0.05:
+        log("breathing: invalid torso height")
+        return
+    trunk = a.share("Spine2", "Spine3", "Spine5")
+    z = (a.P[:, 2] - pelvis[2]) / height
+    torso = ~a.wing & (a.S.sum(1) < 0.05)
+    sample = a.P[torso & (trunk > 0.35) & (z > 0.48) & (z < 0.83) &
+                 (np.abs(a.P[:, 0] - pelvis[0]) < height * 0.48)]
+    if len(sample) < 8:
+        log("breathing: too few stable torso vertices")
+        return
+    lo, hi = np.percentile(sample[:, :2], [5, 95], axis=0)
+    radius = (hi - lo) * 0.5
+    if (radius < 0.012).any():
+        log("breathing: too little depth or width for a torso expansion")
+        return
+    radial = (a.P[:, :2] - (lo + hi) * 0.5) / radius
+
+    def smooth(t):
+        t = np.clip(t, 0, 1)
+        return t * t * (3 - 2 * t)
+
+    ribcage = smooth((z - 0.26) / 0.29) * smooth((0.94 - z) / 0.20)
+    ribcage *= smooth((1.42 - np.max(np.abs(radial), axis=1)) / 0.32)
+    weight = torso * smooth((trunk - 0.25) / 0.45) * ribcage
+    delta = np.zeros_like(a.P)
+    amplitude = np.clip(radius * [0.18, 0.28], 0, 0.033)
+    delta[:, :2] = np.clip(radial, -1, 1) * amplitude * weight[:, None]
+    if np.linalg.norm(delta, axis=1).max() >= 0.0004:
+        return delta
+
+
+def combine_breathing(authored, torso):
+    """Give a weak or localized authored inhale some rib-cage movement."""
+    if authored is None:
+        return torso
+    if torso is None:
+        return authored
+    size = np.linalg.norm(torso, axis=1)
+    core = size > max(0.001, size.max() * 0.38)
+    if not core.any():
+        return authored
+    aligned = np.sum(authored[core] * torso[core], axis=1) / size[core] ** 2
+    assistance = 1 - np.clip(np.median(aligned), 0, 1)
+    return authored + torso * assistance
+
+
+def breathing(a, at, log):
+    """Prefer authored motion and keep an inhale visible across the fitted torso."""
+    authored = None
+    for name, delta in a.faces:
+        if name == "Breath":
+            size = np.linalg.norm(delta, axis=1)
+            if np.isfinite(size).all() and size.max() >= 0.0004 and (size > 0.00015).sum() <= 60000:
+                authored = delta
+    a.faces = [(name, delta) for name, delta in a.faces if name != "Breath"]
+    torso = fitted_breathing(a, at, log)
+    delta = combine_breathing(authored, torso)
+    if delta is None:
+        return
+    a.faces.append(("Breath", delta))
+    if authored is None:
+        log("breathing: fitted torso expansion")
+    else:
+        log("breathing: authored morph")
+
+
 def faces(a, out, log, gain=1.0):
     """Leaves out movements that look the same as an earlier one, or that hardly move anything."""
     keep = []
     for name, d in a.faces:
-        d = d if name.startswith("Blink") else d * gain
+        d = d if name.startswith("Blink") or name == "Breath" else d * gain
         size = np.linalg.norm(d, axis=1)
         d = np.where((size > 0.00015)[:, None], d, 0)
         # An authored OH can be identical to the fallback Funnel. New runtimes blend
         # full poses as alternatives, so that is a valid alias, not a duplicate.
         if not np.isfinite(size).all() or size.max() < 0.0004 or any(
+                name != "Breath" and other != "Breath" and
                 (name in MOUTH) == (other in MOUTH) and np.abs(x - d).max() < 2e-4 for other, x in keep):
             continue
         far = size.max()
@@ -114,6 +190,12 @@ def faces(a, out, log, gain=1.0):
         return 0
     keep = keep[:CHANNELS]
     mv = np.array([np.abs(d).sum(1) > 0 for _, d in keep])
+    if (mv.sum() > 400000 or mv.any(0).sum() > 60000) and any(name == "Breath" for name, _ in keep):
+        log("face file: breathing exceeds the movement budget; keeping the other movements")
+        keep = [pair for pair in keep if pair[0] != "Breath"]
+        if not keep:
+            return 0
+        mv = np.array([np.abs(d).sum(1) > 0 for _, d in keep])
     if any(name in MOUTH for name,_ in keep):
         # An incomplete or very large new set must never suppress the working baseline expression file.
         if not all(any(name == k for name,_ in keep) for k in MOUTH) or mv.sum() > 400000 or mv.any(0).sum() > 60000:

@@ -497,6 +497,8 @@ struct VehicleTest {
 }
 
 struct FrontendState {
+    si_gp_book: SiGameplayBook,
+    si_gp_hash: Option<u64>,
     auto_enable: bool,
     replacer: ModelReplacer,
     config_rules: Vec<ConfigRule>,
@@ -2322,6 +2324,15 @@ impl FrontendState {
         }
         if let Some(ref mut swap) = self.native_swap {
             if self.native_swap_key.as_ref().is_some_and(|(p, path)| *p == ped_ptr && *path == glb_path) {
+                // The installed mesh key already matched. Check the ACTUAL ped (including a companion),
+                // the current assignment and the exact loaded bytes; no filename-to-character guessing.
+                let si_slot=if self.si_gp_book.has_name(&glb_path) {
+                    me.entity().model().ok().and_then(|m| if m.hash()==LUCIA.hash() {Some(0)} else if m.hash()==JASON.hash() {Some(1)} else {None})
+                } else {None};
+                let si=self.si_gp_book.resolve(si_slot,&glb_path,swap.si_gp_stamp);
+                swap.set_avatar_expressions(si.expression);
+                swap.set_avatar_wind(si.wind.unwrap_or(false),si.strength.unwrap_or(1.0));
+                swap.set_environment_profile(si.wet.unwrap_or(0.0),si.adaptive.unwrap_or(false));
                 // Installed: the next install dresses the character again.
                 self.play_as_redressed = false;
                 self.install_hold = 0;
@@ -2378,10 +2389,13 @@ impl FrontendState {
                 jaw_set(&me, now as u64);
                 face_set(&me, now as u64);
                 {
-                    let c = g.rendered_camera().position;
+                    let camera_view = g.rendered_camera();
+                    let c=camera_view.position;
+                    let claimed=self.two_other.native_swap.as_ref().map(|other|other.host_sgs.as_slice()).unwrap_or(&[]);
+                    swap.tick_avatar_environment(g,&me,now as u64,[c.x,c.y,c.z],camera_view.fov,on_npc,in_scene,claimed);
                     *viper::native_mesh::CAMERA_NOW.lock() = Some(if on_npc { [1.0e6; 3] } else { [c.x, c.y, c.z] });
                 }
-                if now>=self.flex_after {swap.tick_flex(&me,now as u64,g.is_aiming() && !on_npc);}
+                if now>=self.flex_after {swap.sample_avatar_wind(g,&me,now as u64,!in_scene);swap.tick_flex(&me,now as u64,g.is_aiming() && !on_npc);}
                 ft_sect(5, st);
                 let st = viper_rt::sys::now_us();
                 if !on_npc || !TWO_SWAPS.load(core::sync::atomic::Ordering::Relaxed) { swap.slot_watch(g); }
@@ -2505,6 +2519,8 @@ impl FrontendState {
             self.native_swap_failed_ped = Some(ped_ptr);
             return false;
         };
+        // Compute once, only for a named opted-in model, using bytes already opened by the normal importer.
+        let si_gp_stamp=self.si_gp_book.stamp(&glb_path,&bytes);
         let mut asset = match viper::glb::GlbAsset::from_bytes_with_coords(&bytes, viper::glb::CoordSystem::GltfYUp) {
             Ok(a) => a,
             Err(e) => {
@@ -2716,7 +2732,8 @@ impl FrontendState {
             viper::native_mesh::NativePedMeshSwap::install(g, &me, &asset, &tex_name, scale, z_offset, baked)
         };
         match installed {
-            Some(swap) => {
+            Some(mut swap) => {
+                swap.si_gp_stamp=si_gp_stamp;
                 // Ensure the ped isn't alpha-hidden by a prior scene3d pass.
                 // Shown again a few frames from now (see `install_hold`).
                 self.unhide_in = INSTALL_HOLD_FRAMES+90;
@@ -3020,6 +3037,7 @@ pub fn register(m: &mut Mod) {
     let (body_target, body) = parse_body_from_mod(m);
 
     let shared = Rc::new(RefCell::new(FrontendState {
+        si_gp_book: SiGameplayBook::default(), si_gp_hash: None,
         auto_enable,
         replacer: ModelReplacer::with_base_slot(base_slot),
         config_rules,
@@ -3183,6 +3201,10 @@ pub fn register(m: &mut Mod) {
                 s.toml_poll_timer = 0.5;
                 if let Some(bytes) = read_config_toml() {
                     let h = fnv1a_64(&bytes);
+                    if s.si_gp_hash != Some(h) {
+                        s.si_gp_book=core::str::from_utf8(&bytes).ok().map(SiGameplayBook::parse).unwrap_or_default();
+                        s.si_gp_hash=Some(h);
+                    }
                     if h != s.last_toml_hash {
                         s.last_toml_hash = h;
                         if let Ok(text) = core::str::from_utf8(&bytes) {
@@ -3195,6 +3217,8 @@ pub fn register(m: &mut Mod) {
                             }
                         }
                     }
+                } else if s.si_gp_hash.take().is_some() {
+                    s.si_gp_book = SiGameplayBook::default();
                 }
                 s.first_toml_poll = false;
             }
@@ -5074,6 +5098,121 @@ const CONFIG_FILE: &str = "viper_model_replacement.toml";
 const LEGACY_CONFIG_FILE: &str = "viper_character_swap.toml";
 /// The Character Swap mod's package name (its folder under `mods\`, where its saved swap lives).
 const LEGACY_PACKAGE: &str = "viper-character-swap";
+
+// Bounded config-only runtime identity. The filename is compared, never used to open a file.
+// The checksum distinguishes same-name revisions, not a trust/authentication mechanism.
+#[derive(Clone, Copy, Default, Debug, PartialEq)]
+struct SiGameplayValues {
+    expression: [Option<f32>; 5],
+    wind: Option<bool>, strength: Option<f32>, wet: Option<f32>, adaptive: Option<bool>,
+}
+impl SiGameplayValues {
+    fn insert(&mut self, k: &str, v: &str) -> Option<()> {
+        let f = |max: f32| v.parse::<f32>().ok().filter(|x| x.is_finite() && (0.0..=max).contains(x));
+        let b = || match v { "true" => Some(true), "false" => Some(false), _ => None };
+        macro_rules! set { ($dst:expr,$val:expr) => {{ if $dst.is_some() { return None; } $dst = Some($val?); }} }
+        match k {
+            "native_face_gain" => set!(self.expression[0],f(2.0)),
+            "native_face_mouth" => set!(self.expression[1],f(3.0)),
+            "native_viseme_mix" => set!(self.expression[2],f(1.0)),
+            "native_mood_ear_gain" => set!(self.expression[3],f(1.5)),
+            "native_mood_tail_gain" => set!(self.expression[4],f(1.5)),
+            "wind_enabled" => set!(self.wind,b()), "wind_strength" => set!(self.strength,f(1.5)),
+            "wetness_strength" => set!(self.wet,f(1.0)), "adaptive_secondary" => set!(self.adaptive,b()),
+            _ => return None,
+        }
+        Some(())
+    }
+    fn overlay(self, base: Self) -> Self {
+        Self { expression: self.expression, wind: self.wind.or(base.wind), strength: self.strength.or(base.strength),
+               wet: self.wet.or(base.wet), adaptive: self.adaptive.or(base.adaptive) }
+    }
+}
+#[derive(Default)]
+struct SiGameplayRow {
+    seen: bool, bad: bool, schema: bool, owner: bool, name: Option<alloc::string::String>,
+    size: Option<u64>, crc: Option<u32>, values: SiGameplayValues,
+}
+fn si_gp_safe(s:&str) -> bool {
+    let b=s.as_bytes();
+    if b.is_empty() || b.len()>240 || s.starts_with(['.',' ']) || s.contains("..") ||
+        s.chars().any(|c| c.is_control() || "/\\:<>\"|?*".contains(c)) { return false; }
+    let Some((stem,ext))=s.rsplit_once('.') else {return false};
+    if stem.is_empty() || !(ext.eq_ignore_ascii_case("glb") || ext.eq_ignore_ascii_case("vrm")) {return false;}
+    let dev=stem.split('.').next().unwrap_or("").trim_end().to_ascii_uppercase();
+    !matches!(dev.as_str(),"CON"|"PRN"|"AUX"|"NUL"|"CLOCK$"|"CONIN$"|"CONOUT$") &&
+        !(dev.strip_prefix("COM").or_else(||dev.strip_prefix("LPT")).is_some_and(|n|matches!(n,"0"|"1"|"2"|"3"|"4"|"5"|"6"|"7"|"8"|"9"|"¹"|"²"|"³")))
+}
+fn si_gp_value(v:&str)->&str {
+    v.strip_prefix('"').and_then(|s|s.strip_suffix('"')).or_else(||v.strip_prefix('\'').and_then(|s|s.strip_suffix('\''))).unwrap_or(v)
+}
+impl SiGameplayRow {
+    fn insert(&mut self,k:&str,v:&str)->Option<()> {
+        match k {
+            "schema" if !self.schema && v=="1" => self.schema=true,
+            "owner" if !self.owner && v.len()==64 && v.bytes().all(|b|b.is_ascii_hexdigit()) => self.owner=true,
+            "asset" if self.name.is_none() && si_gp_safe(v) => self.name=Some(alloc::string::String::from(v)),
+            "size" if self.size.is_none() => self.size=Some(v.parse::<u64>().ok().filter(|x|*x>0 && *x<=(2u64 << 30))?),
+            "crc32" if self.crc.is_none() && v.len()==8 => self.crc=Some(u32::from_str_radix(v,16).ok()?),
+            _ => self.values.insert(k,v)?,
+        }
+        Some(())
+    }
+    fn ready(&self)->bool { self.seen && !self.bad && self.schema && self.owner && self.size.is_some() && self.crc.is_some() && self.name.is_some() && self.values!=SiGameplayValues::default() }
+}
+#[derive(Default)]
+struct SiGameplayBook { rows:[SiGameplayRow;2], global:SiGameplayValues }
+impl SiGameplayBook {
+    fn parse(text: &str) -> Self {
+        if text.len()>65536 { return Self::default(); }
+        let mut book=Self::default();
+        let mut files:[Option<&str>;2]=[None,None]; let mut invalid=[false;2];
+        let mut mod_seen=false; let mut sec=-2i8; let mut bad_global_env=false;
+        for raw in text.lines() {
+            let l=raw.trim_start_matches('\u{feff}').trim();
+            if l.is_empty() || l.starts_with('#') {continue;}
+            if l.starts_with('[') {
+                let Some(h)=l.strip_prefix('[').and_then(|s|s.strip_suffix(']')) else {return Self::default()};
+                let h=h.trim();
+                sec=if h.eq_ignore_ascii_case("mod") {if mod_seen{return Self::default();} mod_seen=true;-1}
+                    else if h.eq_ignore_ascii_case("standin_preset_lucia"){0}else if h.eq_ignore_ascii_case("standin_preset_jason"){1}else{-2};
+                if sec>=0 {let r=&mut book.rows[sec as usize];r.bad|=r.seen;r.seen=true;}
+                continue;
+            }
+            if sec == -2 { continue; }
+            let Some((key,val))=l.split_once('=') else {if sec>=0{book.rows[sec as usize].bad=true;}continue};
+            let k=key.trim(); let v=si_gp_value(val.trim());
+            if sec>=0 {
+                let r=&mut book.rows[sec as usize];if r.insert(k,v).is_none(){r.bad=true;}
+            } else if let Some(idx)=if k.eq_ignore_ascii_case("to"){Some(0)}else if k.eq_ignore_ascii_case("jason_to"){Some(1)}else{None} {
+                let name=v.split_once(':').filter(|(kind,_)|kind.eq_ignore_ascii_case("glb")||kind.eq_ignore_ascii_case("vrm")).map(|x|x.1).unwrap_or(v);
+                if files[idx].is_some() || !si_gp_safe(name) || name.eq_ignore_ascii_case("none.glb") {invalid[idx]=true;}
+                files[idx]=Some(name);
+            } else if matches!(k,"wind_enabled"|"wind_strength"|"wetness_strength"|"adaptive_secondary") && book.global.insert(k,v).is_none() {bad_global_env=true;}
+        }
+        if !mod_seen {return Self::default();}
+        if bad_global_env {book.global=SiGameplayValues::default();}
+        for i in 0..2 { let r=&mut book.rows[i]; if invalid[i] || files[i]!=r.name.as_deref() || !r.ready() { *r=SiGameplayRow::default(); } }
+        book
+    }
+    fn has_name(&self,path:&str)->bool {self.rows.iter().any(|r|r.name.as_deref()==Some(path))}
+    fn stamp(&self,path:&str,bytes:&[u8])->Option<(u64,u32)> {
+        self.has_name(path).then(||(bytes.len() as u64,si_gp_crc(bytes)))
+    }
+    fn resolve(&self,slot:Option<usize>,path:&str,stamp:Option<(u64,u32)>)->SiGameplayValues {
+        if let (Some(r),Some((n,h)))=(slot.and_then(|i|self.rows.get(i)),stamp) {
+            if r.name.as_deref()==Some(path) && r.size==Some(n) && r.crc==Some(h) {return r.values.overlay(self.global);}
+        }
+        self.global
+    }
+}
+const fn si_gp_crc_table()->[u32;256] {
+    let mut t=[0;256];let mut i=0;
+    while i<256 { let mut c=i as u32;let mut n=0;while n<8{c=if c&1!=0{(c>>1)^0xedb88320}else{c>>1};n+=1;} t[i]=c;i+=1; } t
+}
+fn si_gp_crc(bytes:&[u8])->u32 {
+    const T:[u32;256]=si_gp_crc_table(); let mut h=!0u32;for &b in bytes{h=(h>>8)^T[((h as u8)^b) as usize];}!h
+}
 
 fn parse_toml_mod_table(text: &str) -> Vec<(String, String)> {
     let mut out = Vec::new();

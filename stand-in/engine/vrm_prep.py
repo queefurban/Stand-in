@@ -15,6 +15,7 @@ import numpy as np
 
 from expression_poses import MOUTH, discover, above_neutral
 from normal_groups import source_has_creases
+import rig_mapping
 
 DTYPES = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
@@ -200,14 +201,14 @@ def png_alpha(b):
 
 
 class Vrm:
-    def __init__(self, path):
+    def __init__(self, path, rig_profile=rig_mapping.LOCAL):
         try:
-            self._read(path)
+            self._read(path, rig_profile)
         except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError) as e:
             # Optional extensions and exporter-specific metadata can also be malformed.
             raise VrmError("The VRM contains malformed model data. Re-export the avatar and try again.") from e
 
-    def _read(self, path):
+    def _read(self, path, rig_profile):
         self.path = path
         size = os.path.getsize(path)
         with open(path, "rb") as f:
@@ -256,6 +257,19 @@ class Vrm:
         self.human = self._human()
         self._parts()
         self._weights()
+        self._rig_authored_human = dict(self.human)
+        self._rig_profile, self._rig_warning = None, ""
+        local = rig_profile is rig_mapping.LOCAL
+        raw = rig_mapping.load(path) if local else rig_profile
+        if raw is not None:
+            try:
+                self._rig_profile = rig_mapping.validate(self, raw)
+                self.human.update(self._rig_profile["bones"])
+            except rig_mapping.MappingError as exc:
+                if not local:
+                    raise VrmError("The conversion's saved rig mapping is invalid: " + str(exc)) from exc
+                self._rig_warning = "The saved rig mapping was ignored: " + str(exc)
+                self.notes.append(self._rig_warning)
         try:
             self.springs, self.colliders = self._springs()
             self._check_springs()
@@ -266,9 +280,14 @@ class Vrm:
             "fce_blink_both", "blink", "blink_both", "vrc.blink", "eyes_closed", "eyeclose", "eyesclosed", "まばたき",
             "fcl_eye_close", "fcl_all_close"], ("eyeblinkleft", "eyeblinkright"))
         self.aa = self._binds(("aa", "a"), (), (), ["vrc.v_aa", "v_aa", "fcl_mth_a", "あ", "jawopen", "mouthopen", "mouth_open", "aa"], ())
-        self._studio_poses = above_neutral(discover(self), self.default_shapes())
+        self._rig_raw_poses = discover(self)
+        for role, rows in (self._rig_profile or {}).get("poses", {}).items():
+            self._rig_raw_poses[role] = [(b["mesh"], b["target"], b["weight"]) for b in rows]
+            self._studio_pose_kinds[role] = "mapped"
+            self._rig_pose_sources[role] = "User override"
+        self._studio_poses = above_neutral(self._rig_raw_poses, self.default_shapes())
         self._vowel_jaw_fallback = not self.aa and bool(self._studio_poses.get("VisOpen"))
-        if self._vowel_jaw_fallback:
+        if self._vowel_jaw_fallback or "VisOpen" in (self._rig_profile or {}).get("poses", {}):
             self.aa = self._studio_poses["VisOpen"]
         legacy_face = self._face()
         self._enhanced_blink = False
@@ -661,6 +680,8 @@ class Vrm:
         """The three bones that really move this leg. Usually the humanoid ones; avatars with animal legs
         often list hidden human legs there while the mesh hangs on another chain."""
         hu = [self.human[side + b] for b in ("UpperLeg", "LowerLeg", "Foot")]
+        if any(side + k in (self._rig_profile or {}).get("bones", {}) for k in ("UpperLeg", "LowerLeg", "Foot")):
+            return hu, "user-mapped leg bones"
         sx = 1.0 if side == "left" else -1.0
         humanoid = set(self.subtree(self.human["leftUpperLeg"])) | set(self.subtree(self.human["rightUpperLeg"]))
         upper = set(self.subtree(self.human["spine"]))
@@ -853,27 +874,68 @@ class Vrm:
 
     def borrow_springs(self, other):
         """Swing settings from another copy of the same avatar (same bone names in the same places)."""
-        ref = {nm: i for i, nm in enumerate(self.names) if nm}
+        # Names can repeat on mirrored/independent limbs or clothing armatures.
+        # A whole chain must match one-to-one; never take a final same-name joint
+        # or join disconnected partial chains just because some labels matched.
+        ref = {}
+        for i, name in enumerate(self.names):
+            if name: ref.setdefault(name, []).append(i)
         size = max(0.3, float(self.pos(self.human["head"])[1]))
-
-        def here(i):
-            j = ref.get(other.names[i]) if i is not None else None
-            return j if j is not None and np.linalg.norm(self.pos(j) - other.pos(i)) < 0.002 * size else None
-
-        got = []
-        cmap = {}
-        for ci, c in enumerate(other.colliders):
-            if c and here(c["node"]) is not None:
-                cmap[ci] = len(self.colliders)
-                self.colliders.append(dict(c, node=here(c["node"])))
+        limit = 0.002 * size
+        their_roles = {n:k for k,n in other.human.items()}
+        our_roles = {n:k for k,n in self.human.items()}
+        def address(v, roles, i):
+            path = []
+            for j in (i, *v.ancestors(i)):
+                if j in roles: return roles[j], tuple(path)
+                path.append(v.names[j])
+            return None, tuple(path)
+        referenced = set()
         for c in other.springs:
-            js = [dict(j, node=here(j["node"]), tail=here(j["tail"]), tail_at=None if j["tail"] is None else other.pos(j["tail"]))
-                  for j in c["joints"] if here(j["node"]) is not None]
-            if js:
-                got.append(dict(c, joints=js, center=here(c["center"]) if c["center"] is not None else None, lost_center=c["center"] is not None and here(c["center"]) is None,
-                                colliders=[cmap[x] for x in c["colliders"] if x in cmap]))
+            if c["center"] is not None: referenced.add(c["center"])
+            for ix in c["colliders"]:
+                coll = other.colliders[ix]
+                if coll: referenced.add(coll["node"])
+            for j in c["joints"]:
+                referenced.add(j["node"])
+                if j["tail"] is not None: referenced.add(j["tail"])
+        chosen = {}
+        for i in referenced:
+            candidates = [j for j in ref.get(other.names[i], ()) if np.linalg.norm(self.pos(j)-other.pos(i)) < limit]
+            key = address(other,their_roles,i)
+            if key[0] is not None:
+                candidates = [j for j in candidates if address(self,our_roles,j)[0] == key[0]]
+            if len(candidates)>1:
+                candidates = [j for j in candidates if address(self,our_roles,j) == key]
+            if len(candidates)==1: chosen[i]=candidates[0]
+        # Different source joints must never collapse onto one remaining candidate.
+        inverse = {}
+        for i,j in chosen.items(): inverse.setdefault(j,[]).append(i)
+        for ids in inverse.values():
+            if len(ids)>1:
+                for i in ids: chosen.pop(i)
+        got, cmap, cols = [], {}, []
+        for c in other.springs:
+            js = c["joints"]
+            if not js or any(j["node"] not in chosen or (j["tail"] is not None and j["tail"] not in chosen) for j in js): continue
+            if c["center"] is not None and c["center"] not in chosen: continue
+            if any(not other.colliders[ix] or other.colliders[ix]["node"] not in chosen for ix in c["colliders"]): continue
+            ids = [chosen[j["node"]] for j in js]
+            if len(ids)!=len(set(ids)) or any(parent not in self.ancestors(child) for parent,child in zip(ids,ids[1:])): continue
+            remapped = [dict(j,node=chosen[j["node"]],tail=chosen.get(j["tail"]),
+                             tail_at=None if j["tail"] is None else other.pos(j["tail"])) for j in js]
+            mapped_cols=[]
+            for ix in c["colliders"]:
+                if ix not in cmap:
+                    coll=other.colliders[ix]
+                    cmap[ix]=len(self.colliders)+len(cols)
+                    cols.append(dict(coll,node=chosen[coll["node"]]))
+                mapped_cols.append(cmap[ix])
+            got.append(dict(c,joints=remapped,center=chosen.get(c["center"]),lost_center=False,colliders=mapped_cols))
         if got:
-            self.springs = got
+            replaced = {j["node"] for c in got for j in c["joints"]}
+            self.springs = [c for c in self.springs if not any(j["node"] in replaced for j in c["joints"])] + got
+            self.colliders.extend(cols)
         return len(got)
 
     @staticmethod
@@ -898,7 +960,7 @@ class Vrm:
                     break
         return [str(x) for x in t or []]
 
-    def _binds(self, one, pair1, pair0, by_name, name_pair):
+    def _binds(self, one, pair1, pair0, by_name, name_pair, custom_names=False):
         """[(mesh, target, weight)] of an expression; when the file's list is empty, by the shape's name."""
         def valid(m,t,w,unit):
             return (type(m) is int and m in self.mesh_nodes and type(t) is int and t >= 0 and
@@ -907,7 +969,7 @@ class Vrm:
         out = []
         if self.v1:
             ex = self.v1.get("expressions", {})
-            ex = {k:v for kind in ("custom","preset") for k,v in (ex[kind].items() if isinstance(ex,dict) and isinstance(ex.get(kind),dict) else [])}
+            ex = {(plain(k) if custom_names else k):v for kind in ("custom","preset") for k,v in (ex[kind].items() if isinstance(ex,dict) and isinstance(ex.get(kind),dict) else [])}
             for names in (one, pair1):
                 for k in names:
                     g = ex.get(k)
@@ -926,7 +988,9 @@ class Vrm:
             gs = (self.v0.get("blendShapeMaster") or {}).get("blendShapeGroups", [])
             for names in (one, pair0):
                 for g in gs or []:
-                    if not isinstance(g,dict) or str(g.get("presetName", "")).lower() not in names: continue
+                    if not isinstance(g,dict): continue
+                    key = plain(str(g.get("name", ""))) if custom_names else str(g.get("presetName", "")).lower()
+                    if key not in names: continue
                     for b in g.get("binds", []) or []:
                         if not isinstance(b,dict): continue
                         m,t,w = b.get("mesh"), b.get("index"), b.get("weight",100)
@@ -936,13 +1000,26 @@ class Vrm:
         if out:
             return out
         for mi in self.mesh_nodes:
-            low = [t.lower() for t in self.target_names(mi)]
+            low = [plain(t) if custom_names else t.lower() for t in self.target_names(mi)]
             hit = next((low.index(n) for n in by_name if n in low), None)
-            if hit is not None:
+            if hit is not None and (not custom_names or valid(mi, hit, 1.0, 1)):
                 out.append((mi, hit, 1.0))
             elif name_pair and all(n in low for n in name_pair):
                 out += [(mi, low.index(n), 1.0) for n in name_pair]
         return out
+
+    def breathing(self):
+        """Prefer an authored VRM expression, then unambiguous inhale target names."""
+        names = ("breathing", "breath", "inhale", "breathin", "breathe",
+                 "idlebreathing", "idlebreath", "chestbreathing", "chestbreath",
+                 "breathingidle", "breathingin", "breathingblendshape")
+        binds = self._binds(names, (), names, names, (), custom_names=True)
+        if binds:
+            return binds
+        chest = ("idlebreathingchest", "breathingchest", "chestinhale")
+        belly = ("idlebreathingbelly", "breathingbelly", "bellyinhale")
+        return [(m, t, w * gain) for group, gain in ((chest, 0.58), (belly, 0.42))
+                for m, t, w in self._binds((), (), (), group, (), custom_names=True)]
 
     def _face(self, enhanced=False):
         """[(movement, [(mesh, target, weight)], half)]: half is '<' or '>' when only the character's left or right half of a
@@ -1104,6 +1181,11 @@ class Vrm:
             for m, d in defaults.items():
                 keep_t.setdefault(m, set()).update(d)
         studio = self.expression_preview_bindings() if expression_preview and not for_blender else {}
+        if studio and self._rig_profile:
+            # Give deliberately selected poses priority over automatic extras under the
+            # preview texture budget. Keep regressions isolated to avatars with overrides.
+            user_poses = self._rig_profile["poses"]
+            studio = {k:studio[k] for k in (*user_poses, *studio) if k in studio}
         # Limit morph texture growth. A binding is exported in full or not at all, never as a partial emotion.
         for key, binds in list(studio.items()):
             new = {}
@@ -1297,7 +1379,8 @@ class Vrm:
              "nodes": nodes, "meshes": meshes, "accessors": accessors, "materials": materials}
         if not for_blender and expression_preview:
             # Original node indices are retained. Helps the viewer avoid rotating a shared arm/hand for a wing.
-            g["asset"]["extras"] = {"standinHumanoid": {k:i for k,i in self.human.items() if type(i) is int and 0 <= i < len(nodes)}}
+            g["asset"]["extras"] = {"standinHumanoid": {k:i for k,i in self.human.items() if type(i) is int and 0 <= i < len(nodes)},
+                                    "standinPreviewLegs": {side:list(self.legs(side)[0]) for side in ("left","right")}}
         if skins:
             g["skins"] = skins
         used = sorted({"KHR_texture_transform"}.union(*(m.get("extensions", {}) for m in materials))) if materials else []

@@ -4,9 +4,74 @@ import { GLTFLoader } from '/ui/vendor/loaders/GLTFLoader.js';
 import { OrbitControls } from '/ui/vendor/controls/OrbitControls.js';
 import { roughness, tuneMaterial, setGlowMask, readSurface } from '/ui/preview-material.js';
 import { ExpressionPreview, emptyExpressionCapabilities } from '/ui/preview-expression.js';
+import { MotionPreview, emptyMotionCapabilities, wetRoughness } from '/ui/preview-motion.js';
 
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
 const ease = (k) => { k = Math.min(1, Math.max(0, k)); return k * k * (3 - 2 * k); };
+
+// In one pose a bone's skin matrix is identical for every vertex. Three's
+// exact CPU vertex accessor rebuilds it per influence; the fit/load passes
+// can share the same double-precision result without sampling fewer points.
+// Cache lifetime follows the skeleton. A new epoch revalidates after *any*
+// pose change. We still use Three's morph and bind-space math, unchanged.
+let boundsEpoch=0;
+const palettes=new WeakMap();
+function worldPointReader(o,epoch) {
+  const fallback=(i,v)=>o.getVertexPosition(i,v).applyMatrix4(o.matrixWorld);
+  if(!o.isSkinnedMesh||o.getVertexPosition!==THREE.SkinnedMesh.prototype.getVertexPosition)return fallback;
+  const sk=o.skeleton,at=o.geometry.attributes,si=at.skinIndex,sw=at.skinWeight;
+  if(!sk||!si||!sw||si.itemSize!==4||sw.itemSize!==4)return fallback;
+  let palette=palettes.get(sk);
+  if(!palette||palette.tags.length!==sk.bones.length) {
+    palette={tags:new Float64Array(sk.bones.length),mats:new Array(sk.bones.length)};
+    palettes.set(sk,palette);
+  }
+  const {tags,mats}=palette,base=new THREE.Vector3(),mix=new THREE.Vector3();
+  const morph=o.morphTargetInfluences?.some(w=>w!==0);
+  return (i,v)=>{
+    if(morph)THREE.Mesh.prototype.getVertexPosition.call(o,i,base);
+    else base.fromBufferAttribute(at.position,i);
+    base.applyMatrix4(o.bindMatrix);
+    v.set(0,0,0);
+    for(let k=0;k<4;k++) {
+      const w=sw.getComponent(i,k);if(!w)continue;
+      const j=si.getComponent(i,k);
+      if(tags[j]!==epoch){
+        (mats[j]??=new THREE.Matrix4()).multiplyMatrices(sk.bones[j].matrixWorld,sk.boneInverses[j]);
+        tags[j]=epoch;
+      }
+      v.addScaledVector(mix.copy(base).applyMatrix4(mats[j]),w);
+    }
+    return v.applyMatrix4(o.bindMatrixInverse).applyMatrix4(o.matrixWorld);
+  };
+}
+
+// Texture.dispose releases the GL texture, not GLTFLoader's decoded native
+// ImageBitmap. Only lease this uncached loader payload's actual bitmaps.
+const bitmapOwners=new WeakMap(), borrowedBitmaps=new WeakSet();
+function claimDecoded(owned) {
+  const lease=new Set();
+  if(typeof ImageBitmap==='undefined')return lease;
+  for(const t of owned) {
+    if(!t?.isTexture)continue;
+    const image=t.source?.data;
+    if(!(image instanceof ImageBitmap))continue;
+    if(THREE.Cache.enabled)borrowedBitmaps.add(image);
+    if(!lease.has(image)&&!borrowedBitmaps.has(image)) {
+      lease.add(image);bitmapOwners.set(image,(bitmapOwners.get(image)||0)+1);
+    }
+  }
+  return lease;
+}
+function releaseDecoded(lease) {
+  if(!lease)return;
+  for(const img of lease) {
+    const count=bitmapOwners.get(img)||0;
+    if(count>1)bitmapOwners.set(img,count-1);
+    else if(count===1){bitmapOwners.delete(img);if(!THREE.Cache.enabled&&!borrowedBitmaps.has(img))img.close();}
+  }
+  lease.clear();
+}
 
 export class Stage {
   constructor(canvas, onPick) {
@@ -66,8 +131,15 @@ export class Stage {
     this.queued = true;
     requestAnimationFrame((t) => {
       this.queued = false;
+      // Wind is layered last on the current source pose, and removed before
+      // evaluating the next one. A paused sample holds wind and body exactly.
+      const mp=this.motionPreview, wind=mp?.wind;
+      wind?.strip();
       if (this.flags.walk && this.bones) { this.step(t / 1000); this.draw(); }
+      if (mp?.step(t)) this.draw();
       if (this.expressionPreview?.step(t)) this.draw();
+      const advance=mp?.clip && mp.clip!=='idle' ? mp.playing : this.expressionPreview?.state ? this.expressionPreview.isPlaying() : true;
+      if(wind?.tick(t,advance)) this.draw();
       if (this.portraitDirty) this.paintFrame();
       this.r.render(this.scene, this.cam);
     });
@@ -90,13 +162,17 @@ export class Stage {
 
   clear() {
     this.loads++;
-    if (!this.model) return;
-    this.scene.remove(this.model);
-    for (const item of this.resources(this.model)) this.owned?.add(item);
-    this.owned?.forEach(item=>item.dispose());
-    this.owned = null;
-    this.pictureJobs = null;
-    this.expressionPreview = null;
+    if (!this.model&&!this.owned) return;
+    if(this.model) {
+      this.scene.remove(this.model);
+      for(const item of this.resources(this.model))this.owned?.add(item);
+    }
+    try {this.owned?.forEach(item=>item.dispose());}
+    finally {releaseDecoded(this.bitmapLease);}
+    this.owned=this.bitmapLease=null;
+    this.pictureJobs=this.pictureSlots=this.pictureOwned=null;
+    this.expressionPreview = this.motionPreview = null;
+    this.weatherWetness = 0;
     this.frameBounds = this.fitBounds = this.previewNodes = this.posed = null;
     this.portraitDirty = false;
     this.model = this.bones = this.tint = null;
@@ -118,7 +194,8 @@ export class Stage {
       },
     }));
     const g = await loader.loadAsync(url);
-    const owned = this.resources(g.scene), extra = {};
+    const owned=this.resources(g.scene), lease=claimDecoded(owned), extra={};
+    const discard=()=>{try{owned.forEach(x=>x.dispose());}finally{releaseDecoded(lease);}};
     let surfaceIssue = null;
     try {
       for (const [k,u] of Object.entries(sheets)) {
@@ -129,16 +206,16 @@ export class Stage {
         } else extra[k]=await this.texture(u,k!=='normal');
         if(extra[k]) owned.add(extra[k]);
       }
-      if (mine !== this.loads) { owned.forEach(x=>x.dispose()); return false; }
+      if (mine !== this.loads) { discard(); return false; }
     } catch(e) {
-      owned.forEach(x=>x.dispose());
+      discard();
       if (mine !== this.loads) return false;
       throw e;
     }
     this.clear();
-    this.owned = owned;
-    this.surfaceIssue = surfaceIssue;
-    this.pictureJobs = new Map();
+    this.owned=owned;this.bitmapLease=lease;
+    this.surfaceIssue=surfaceIssue;
+    this.pictureJobs=new Map();this.pictureSlots=new Map();this.pictureOwned=new WeakSet();
     const root = new THREE.Group();
     root.add(g.scene);
     this.kind = kind;
@@ -161,6 +238,7 @@ export class Stage {
       });
       owned.add(o.material);
       o.userData.baseColor = o.material.color.clone();
+      o.userData.dryRoughness = o.material.roughness;
       if (kind === 'source') {
         o.userData.preview = tuneMaterial(o.material);
         o.material.emissive.multiplyScalar(m.emissiveIntensity ?? 1);
@@ -185,7 +263,8 @@ export class Stage {
     root.updateMatrixWorld(true);
     this.findBones(g.scene);
     const box = new THREE.Box3();
-    const v = new THREE.Vector3();
+    const v = new THREE.Vector3(), epoch=++boundsEpoch;
+    const readers=new Map(this.meshes.map(o=>[o,worldPointReader(o,epoch)]));
     for (const o of this.meshes) {
       // a finished model can end with corner points: triangles without any size that give a long tail room in the game
       const p = o.geometry.attributes.position, same = (a, b) => p.getX(a) === p.getX(b) && p.getY(a) === p.getY(b) && p.getZ(a) === p.getZ(b);
@@ -193,14 +272,17 @@ export class Stage {
       if (kind === 'build') while (n > 3 && same(n - 1, n - 2) && same(n - 2, n - 3)) n -= 3;
       o.userData.points = n;
       const by = Math.max(1, Math.floor(n / 4000));
-      for (let i = 0; i < n; i += by) box.expandByPoint(o.getVertexPosition(i, v).applyMatrix4(o.matrixWorld));
+      const read=readers.get(o);
+      for (let i = 0; i < n; i += by) box.expandByPoint(read(i,v));
     }
     // the floor is under the feet, not under a wing tip or a long tail: look only near the middle
     const mid = (box.max.x + box.min.x) / 2, reach = (box.max.y - box.min.y) * 0.16;
     let low = Infinity;
-    for (const o of this.meshes) for (let i = 0; i < o.userData.points; i += 3) {
-      o.getVertexPosition(i, v).applyMatrix4(o.matrixWorld);
-      if (Math.abs(v.x - mid) < reach && v.y < low) low = v.y;
+    for (const o of this.meshes) {
+      const read=readers.get(o);
+      for (let i=0;i<o.userData.points;i+=3) {
+        read(i,v);if(Math.abs(v.x-mid)<reach&&v.y<low)low=v.y;
+      }
     }
     if (!isFinite(low)) low = box.min.y;
     low = this.gait(low);
@@ -218,6 +300,17 @@ export class Stage {
       this.cam.position.multiplyScalar(k);
     }
     this.expressionPreview=kind==='source' ? new ExpressionPreview(g,this.meshes,this.previewNodes,root,h) : null;
+    // glTF may omit an unweighted humanoid parent from its skin palette.
+    // If that indexed transform is the actual ancestor of a weighted limb,
+    // rotating it is effective; the movement sampler independently proves
+    // that relationship. Keep the expression/attachment bone map unchanged.
+    const motionNodes=new Map(this.previewNodes);
+    if(kind==='source')g.scene.traverse(o=>{
+      const i=g.parser.associations.get(o)?.nodes;
+      if(Number.isInteger(i)&&!o.isMesh&&!motionNodes.has(String(i)))motionNodes.set(String(i),o);
+    });
+    this.motionPreview=kind==='source' ? new MotionPreview(g,this.meshes,motionNodes,root,this.expressionPreview) : null;
+    this.weatherWetness=0;
     this.ctl.update();
     this.apply();
     return true;
@@ -225,11 +318,12 @@ export class Stage {
 
   measureVisibleBounds(limit=4000) {
     this.model.updateMatrixWorld(true);
-    const box=new THREE.Box3(), v=new THREE.Vector3();
+    const box=new THREE.Box3(), v=new THREE.Vector3(), epoch=++boundsEpoch;
     for(const o of this.meshes) {
       if(!o.visible) continue;
       const n=o.userData.points, step=Math.max(1,Math.floor(n/limit));
-      for(let i=0;i<n;i+=step) box.expandByPoint(o.getVertexPosition(i,v).applyMatrix4(o.matrixWorld));
+      const read=worldPointReader(o,epoch);
+      for(let i=0;i<n;i+=step)box.expandByPoint(read(i,v));
     }
     return box;
   }
@@ -240,9 +334,18 @@ export class Stage {
     // source's actual deformed geometry at the currently selected emotion,
     // neutral and both animated wag directions; restore the exact pose.
     const bounds=this.measureVisibleBounds();
-    if(this.kind==='source'&&this.expressionPreview?.state) {
-      this.expressionPreview.sampleMotion(()=>bounds.union(this.measureVisibleBounds(1200)));
-    }
+    const wind=this.motionPreview?.wind;
+    wind?.strip();
+    try {
+      if(this.kind==='source'&&this.expressionPreview?.state)
+        this.expressionPreview.sampleMotion(()=>bounds.union(this.measureVisibleBounds(1200)));
+      this.motionPreview?.sample(()=>bounds.union(this.measureVisibleBounds(1200)));
+      // Include both extremes of the small additive breeze as well as the
+      // currently held frame. Never advance the user's actual preview clock.
+      if(wind?.amount && wind.joints.length)for(const sec of [0,.9,2.7,4.8]) {
+        wind.paint(sec);bounds.union(this.measureVisibleBounds(1200));wind.strip();
+      }
+    } finally {wind?.strip();wind?.paint();}
     const usable=bounds.isEmpty()?this.fitBounds:bounds;
     // More sideways than the standard Reset: a rear tail is not hidden
     // behind the torso. Users can orbit/zoom out further as usual.
@@ -299,6 +402,7 @@ export class Stage {
   poseDraft(chains=[], overrides={}, opts={}) {
     const support = {tail:false, ears:false};
     if (this.kind!=='source' || !this.previewNodes) return support;
+    this.motionPreview?.wind.strip();
     this.expressionPreview?.restoreBones();
     for (const [b,q] of this.posed) b.quaternion.copy(q);
     this.posed.clear();
@@ -336,9 +440,36 @@ export class Stage {
 
   expressionDraft(preset, levels, info, overrides={}, opts={}) {
     if(this.kind!=='source' || !this.expressionPreview) return emptyExpressionCapabilities();
+    this.motionPreview?.wind.strip();
+    if(preset!=='neutral' && this.motionPreview?.clip!=='idle')this.motionPreview?.set('idle');
     const caps=this.expressionPreview.set(preset,levels,info,overrides,opts);
+    // Merely refreshing the closed Expressions inspector may request
+    // neutral. Do not clear the other studio's explicitly chosen Talk.
+    if(preset==='neutral' && this.motionPreview?.clip==='talk')this.motionPreview.render();
     this.draw();
     return caps;
+  }
+
+  motionCapabilities() { return this.motionPreview?.caps() || emptyMotionCapabilities(); }
+
+  motionDraft(clip='idle', opts={}) {
+    const mp=this.motionPreview;
+    if(this.kind!=='source' || !mp || !Object.hasOwn(mp.caps().clips,clip) || !mp.caps().clips[clip])return false;
+    mp.wind.strip();
+    if(clip!=='idle' && this.expressionPreview?.state)this.expressionPreview.set('neutral',{});
+    if(clip!=='idle' && this.flags.walk && this.bones){this.flags.walk=false;this.stand();}
+    const ok=mp.set(clip,opts);this.draw();return ok;
+  }
+  isMotionPlaying() {return !!this.motionPreview?.playing;}
+  setMotionPlaying(on) {const v=!!this.motionPreview?.setPlaying(on);this.draw();return v;}
+  setMotionSpeed(speed) {return this.motionPreview?.setSpeed(speed) ?? 1;}
+
+  environmentDraft({wetness=0,wind=0}={},info={},overrides={},opts={}) {
+    if(this.kind!=='source'||!this.motionPreview)return {wet:false,wind:false,joints:0};
+    this.weatherWetness=Number.isFinite(wetness)?Math.max(0,Math.min(1,wetness)):0;
+    for(const o of this.meshes) o.material.roughness=wetRoughness(o.userData.dryRoughness,this.weatherWetness);
+    const joints=this.motionPreview.wind.configure(wind,info,overrides,opts);
+    this.draw();return {wet:true,wind:joints>0,joints};
   }
 
   isExpressionPlaying() { return !!this.expressionPreview?.isPlaying(); }
@@ -411,14 +542,19 @@ export class Stage {
 
   // the user's own picture on one material of the original
   async picture(mat, slot, url) {
-    if (this.kind !== 'source' || !this.model) return;
+    if (this.kind !== 'source' || !this.model || !['color','normal','glow'].includes(slot)) return;
     const now = this.loads, jobs=this.pictureJobs, key=mat + ':' + slot, n=(jobs.get(key)||0)+1;
     jobs.set(key,n);
     const t = await this.texture(url, slot !== 'normal');
-    if (now !== this.loads || jobs.get(key)!==n) { t.dispose(); return; }
+    if (now !== this.loads || jobs.get(key)!==n) {
+      if(!this.owned?.has(t))t.dispose();
+      return;
+    }
     const matched = this.meshes.filter(o=>o.userData.mat === mat);
-    if (!matched.length) { t.dispose(); return; }
-    this.owned.add(t);
+    if (!matched.length) { if(!this.owned?.has(t))t.dispose(); return; }
+    const replaced=this.pictureSlots.get(key);
+    if(!this.owned.has(t))this.pictureOwned.add(t);
+    this.pictureSlots.set(key,t);this.owned.add(t);
     // atlas.Pictures.material makes every replacement inherit the base
     // texture's mapping (not the prior normal or emission texture's UV).
     const like = matched[0].material.map;
@@ -427,7 +563,7 @@ export class Stage {
       t.offset.copy(like.offset); t.repeat.copy(like.repeat); t.center.copy(like.center); t.rotation=like.rotation;
     }
     for (const o of matched) {
-      if (slot === 'color') { o.material.map=t; o.userData.baseColor.set(0xffffff); o.material.color.copy(o.userData.baseColor); }
+      if (slot === 'color') { delete o.userData.pix; o.material.map=t; o.userData.baseColor.set(0xffffff); o.material.color.copy(o.userData.baseColor); }
       if (slot === 'normal') {
         o.material.normalMap=t;
         o.userData.normalBase = new THREE.Vector2(1, o.geometry.attributes.tangent ? 1 : -1);
@@ -435,6 +571,14 @@ export class Stage {
       if (slot === 'glow') o.userData.glow0 = { map:t, color:new THREE.Color(1,1,1) };
       if (slot === 'glow' || slot === 'color') this.applyGlow(o);
       o.material.needsUpdate=true;
+    }
+    // Source images stay available for restoration. Superseded *user*
+    // pictures are staging assets, not undo snapshots (undo reloads a file).
+    // Release only the old texture we created for this exact slot, and
+    // only when no other active material or glow source still references it.
+    if(replaced && replaced!==t && this.pictureOwned.has(replaced) && ![...this.pictureSlots.values()].includes(replaced) && !this.meshes.some(o=>
+      o.userData.glow0?.map===replaced||Object.values(o.material).includes(replaced))) {
+      if(this.owned.delete(replaced)){this.pictureOwned.delete(replaced);replaced.dispose();}
     }
     this.apply();
   }
@@ -448,7 +592,10 @@ export class Stage {
 
   shine(mat, preset) {
     if (this.kind !== 'source') return;
-    for (const o of this.meshes || []) if(o.userData.mat===mat) o.material.roughness=roughness(preset);
+    for (const o of this.meshes || []) if(o.userData.mat===mat) {
+      o.userData.dryRoughness=roughness(preset);
+      o.material.roughness=wetRoughness(o.userData.dryRoughness,this.weatherWetness);
+    }
     this.draw();
   }
 
@@ -460,6 +607,7 @@ export class Stage {
   }
 
   set(flag, on) {
+    if(flag==='walk' && on && this.motionPreview?.clip!=='idle')this.motionPreview?.set('idle');
     this.flags[flag] = on;
     if (flag === 'walk' && !on && this.bones) this.stand();
     this.apply();

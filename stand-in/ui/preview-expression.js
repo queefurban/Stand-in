@@ -218,7 +218,7 @@ export class ExpressionPreview {
     const channels=zero();
     for(const p of Object.values(byPreset)) for(const k of Object.keys(channels)) channels[k] ||= !!p[k];
     const available=Object.values(channels).some(Boolean);
-    const faceKinds={}, priority={authored:1,components:2,clip:3};
+    const faceKinds={}, priority={authored:1,components:2,clip:3,mapped:4};
     for(const k of EMOTIONS) for(const m of this.morphs) {
       if(!m.o.visible||!m.valid[k]?.length)continue;
       const kind=m.kinds[k]||'authored';

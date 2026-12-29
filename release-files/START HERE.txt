@@ -1,4 +1,4 @@
-STAND-IN 2.1.2
+STAND-IN 2.2.0
 
 Play GTA VI with your own VRM avatar as Jason or Lucia.
 This is an early version. It has only run on a few PCs so far, so expect rough edges.

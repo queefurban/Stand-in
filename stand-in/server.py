@@ -24,8 +24,10 @@ sys.path.insert(0, os.path.join(HERE, "engine"))
 import install  # noqa: E402
 import diagnostics  # noqa: E402
 import expression_settings  # noqa: E402
+import gameplay_presets  # noqa: E402
 import mod  # noqa: E402
 import rig  # noqa: E402
+import rig_mapping  # noqa: E402
 import runner  # noqa: E402
 import selfupdate  # noqa: E402
 import updates  # noqa: E402
@@ -36,10 +38,10 @@ LIB = os.environ.get("STANDIN_LIBRARY") or os.path.join(os.path.expanduser("~"),
 UI = os.path.join(HERE, "ui")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg",
          ".glb": "model/gltf-binary", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml"}
-PREVIEW_FORMAT = 4  # only the derived source GLB, never the conversion or an installed model
+PREVIEW_FORMAT = 5  # only the derived source GLB, never the conversion or an installed model
 BUILD_PICTURES = ("sheet.png", "sheet_n.png", "sheet_e.png", "model_s.tex", "portrait.png")
 SERVED = re.compile(r"^(preview\.glb|thumb\.png|textures/[0-9]+_(color|normal|glow)_[0-9a-f]+\.(png|jpg)|build/(jason|lucia)/(model\.glb|model_s\.tex|sheet\.png|sheet_n\.png|sheet_e\.png|portrait\.png|log\.txt))$")
-ENGINE = 5  # goes up when the converter makes something new; finished avatars of an older one are marked as out of date
+ENGINE = 6  # goes up when the converter makes something new; finished avatars of an older one are marked as out of date
 # Every setting of an avatar: its start value, then True/False, a list of words, or (least, most); "auto" next to numbers means "work it out".
 OPTIONS = dict(
     detail_level=("full", ("full", "balanced", "light")), sheet=("4K", ("4K", "8K")), packed=(True, bool), hide_covered=(True, bool),
@@ -160,7 +162,7 @@ class Library:
     def vrm(self, aid):
         source = os.path.join(self.dir(aid), "source.vrm")
         st = os.stat(source)
-        key = (aid, profile_stamp(source), st.st_size, st.st_mtime_ns)
+        key = (aid, profile_stamp(source), rig_mapping.stamp(source), st.st_size, st.st_mtime_ns)
         if self.open[0] != key:
             self.open = (key, Vrm(source))
         return self.open[1]
@@ -174,6 +176,9 @@ class Library:
             profile = profile_stamp(source)
             st = os.stat(source)
             key = {"format": PREVIEW_FORMAT, "expression_mapping": profile, "source_size": st.st_size, "source_mtime_ns": st.st_mtime_ns} if profile else PREVIEW_FORMAT
+            mapping_stamp = rig_mapping.stamp(source)
+            if mapping_stamp:
+                key = (dict(key) if isinstance(key,dict) else {"format":PREVIEW_FORMAT}) | {"rig_mapping":mapping_stamp}
             if os.path.isfile(path) and read_json(stamp) == key:
                 return path
             # No Blender or game access. A failed rebuild leaves the old preview and avatar intact.
@@ -201,6 +206,13 @@ class Library:
         if a.get("swing_from"):
             j["swing_from"] = os.path.join(d, a["swing_from"])
         mark = {k: v for k, v in j.items() if k not in ("vrm", "skeleton", "name", "swing_from")} | dict(files=a.get("marks", {}), swing=bool(a.get("swing_from")), engine=ENGINE)
+        if a.get("swing_from"):
+            mark["borrowed_spring_identity"] = 1
+        gameplay_mapping = self.vrm(a["id"])._rig_profile if rig_mapping.stamp(j["vrm"]) else None
+        if gameplay_mapping:
+            j["rig_mapping"] = gameplay_mapping
+            if (conversion_mapping := rig_mapping.conversion_stamp(gameplay_mapping, s["options"])):
+                mark["rig_mapping"] = conversion_mapping
         mark["options"] = {k: v for k, v in s["options"].items() if not k.startswith("portrait_")}  # the picture alone can be taken again
         # Earlier non-default bakes applied scaling before limiting the authored
         # normals. The revised multiplier acts on that limited baseline.
@@ -711,6 +723,16 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, updater.state)
             if path == "/api/state":
                 return self.reply(200, state())
+            m = re.fullmatch(r"/api/avatar/([a-z0-9_]+)/gameplay", path)
+            if m:
+                aid=m.group(1)
+                with lock:
+                    result=gameplay_presets.snapshot(lib.dir(aid),aid,(q.get("target") or [""])[0],installer(),avatar_mod().installed)
+                return self.reply(200,result)
+            m = re.fullmatch(r"/api/avatar/([a-z0-9_]+)/rig", path)
+            if m:
+                with lock:
+                    return self.reply(200,rig_mapping.report(lib.vrm(m.group(1))))
             if path == "/api/game-expressions":
                 return self.reply(200, expression_settings.snapshot(installer(), avatar_mod().installed()))
             if path == "/api/diagnostics":
@@ -739,7 +761,7 @@ class Handler(BaseHTTPRequestHandler):
                     if os.path.isfile(p):
                         return self.send_file(p)
             self.reply(404, dict(error="Not found."))
-        except (Bad, VrmError, install.InstallError) as e:
+        except (Bad, VrmError, install.InstallError, rig_mapping.MappingError) as e:
             self.reply(400, dict(error=str(e)))
         except (BrokenPipeError, ConnectionError):
             self.close_connection = True
@@ -752,7 +774,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, dict(error="Not allowed."))
         try:
             self.reply(200, self.post(u.path, {k: v[0] for k, v in q.items()}))
-        except (Bad, VrmError, install.InstallError) as e:
+        except (Bad, VrmError, install.InstallError, rig_mapping.MappingError) as e:
             self.reply(400, dict(error=str(e)))
         except (BrokenPipeError, ConnectionError):
             self.close_connection = True
@@ -790,6 +812,21 @@ class Handler(BaseHTTPRequestHandler):
                     if tmp and os.path.exists(tmp):
                         os.remove(tmp)
             d = self.body_json()
+            if what == "gameplay":
+                with lock:
+                    if d.get("action") in ("apply","revert") and (updater.state["on"] or conv.state.get("on")):
+                        raise Bad("Wait until the current conversion or update has finished.")
+                    return gameplay_presets.change(lib.dir(aid),aid,d,installer(),avatar_mod().installed)
+            if what == "rig":
+                with lock:
+                    if conv.state.get("on") and conv.state.get("avatar")==aid:
+                        raise Bad("Wait until this avatar's conversion has finished.")
+                    rig_mapping.save(lib.vrm(aid),d)
+                    lib.open=(None,None)
+                    a=lib.get(aid)
+                    a["info"]=lib.vrm(aid).summary()
+                    lib.put(a)
+                    return rig_mapping.report(lib.vrm(aid))
             if what == "settings":
                 with lock:
                     return lib.settings(aid, d)

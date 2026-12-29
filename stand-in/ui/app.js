@@ -2,6 +2,40 @@ import { Stage } from '/ui/stage.js';
 import { EditHistory, equalEdit } from '/ui/edit-history.js';
 
 const $ = (s) => document.querySelector(s);
+const inspectorTabs = [...document.querySelectorAll('[data-inspector]')];
+function showInspector(name, focus = false) {
+  const active = inspectorTabs.find(tab => tab.dataset.inspector === name);
+  if (!active) return;
+  for (const tab of inspectorTabs) {
+    const selected = tab === active;
+    tab.setAttribute('aria-selected', String(selected));
+    tab.tabIndex = selected ? 0 : -1;
+    document.getElementById(tab.getAttribute('aria-controls')).hidden = !selected;
+  }
+  $('#panel .scroll').scrollTop = 0;
+  if (focus) active.focus();
+}
+inspectorTabs.forEach((tab, index) => {
+  tab.addEventListener('click', () => showInspector(tab.dataset.inspector));
+  tab.addEventListener('keydown', event => {
+    const last = inspectorTabs.length - 1;
+    const next = {Home: 0, End: last, ArrowLeft: (index + last) % (last + 1), ArrowRight: (index + 1) % (last + 1)}[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    showInspector(inspectorTabs[next].dataset.inspector, true);
+  });
+});
+function filterParts() {
+  const query = $('#partSearch').value.trim().toLowerCase();
+  let matches = 0;
+  for (const part of $('#parts').children) {
+    part.hidden = !part.querySelector('label').textContent.toLowerCase().includes(query);
+    if (!part.hidden) matches++;
+  }
+  $('#partMatches').hidden = !query || matches > 0;
+}
+$('#partSearch').addEventListener('input', filterParts);
+
 const params = new URLSearchParams(location.search);
 if (params.get('t')) { sessionStorage.token = params.get('t'); history.replaceState(null, '', '/'); }
 const T = sessionStorage.token || '';
@@ -148,10 +182,11 @@ async function performHistory(direction) {
     let expressionChanged=false;
     for(const [k,v] of Object.entries(action.patch))if(k.startsWith('expression:')){
       const preset=k.slice('expression:'.length);expressionLevels.set(id+'/'+preset,structuredClone(v));
-      stopExpressionPlayback();expressionPreset=preset;expressionAvatar=id;
+      lab?.stopMotion();stopExpressionPlayback();expressionPreset=preset;expressionAvatar=id;
       const panel=$('#expressionStudio');if(panel)panel.open=true;
       expressionChanged=true;
     }
+    if(action.patch['lab:environment'])lab?.restoreEnvironment(action.patch['lab:environment']);
     const keys=Object.keys(persisted), opts=keys.includes('options')?Object.keys(A.settings.options).filter(k=>!equalEdit(old.options?.[k],A.settings.options[k])):[];
     const sourceChange=expressionChanged||keys.some(k=>['hidden','cut','shine','glows'].includes(k))||
       opts.some(k=>k==='normal_strength'||k==='glow'||(k==='tail_angle'&&poseAvailable.tail)||(k==='ear_angle'&&poseAvailable.ears));
@@ -230,6 +265,7 @@ function expressionValues() {
 function faceSampleLabel(cap, preset) {
   if (!cap?.byPreset?.[preset]?.face) return 'No mapped face shape for this sample.';
   return ({
+    mapped: 'Uses your selected source shapes.',
     clip: 'Uses the matching authored Unity face gesture.',
     components: 'Combines the avatar’s authored face shapes for this sample.',
     authored: 'Uses the authored face pose.'
@@ -244,7 +280,7 @@ function syncExpressions(apply = false) {
   if (cap && !cap.presets?.[expressionPreset]) { stopExpressionPlayback(); expressionPreset='neutral'; }
   const chosen=panel.open ? expressionPreset : 'neutral';
   if (chosen==='neutral' || !ready) stopExpressionPlayback();
-  if (ready && apply) {
+  if (ready && apply && !lab?.motionActive()) {
     stage.expressionDraft?.(chosen,expressionValues(),expressionInfo(),A.settings.chains,A.settings.options);
     stage.setExpressionPlaying?.(expressionPlaying);
   }
@@ -289,7 +325,7 @@ function bindExpressions() {
   panel.ontoggle=()=>{if(!panel.open) stopExpressionPlayback(); syncExpressions(true);queuePortrait();};
   for (const b of panel.querySelectorAll('[data-expression]')) b.onclick=()=>{
     if (b.disabled || !A || shownAvatar!==A.id || show!=='source') return;
-    editHistory.barrier(A.id); finishRange(); expressionPreset=b.dataset.expression; expressionPlaying=expressionPreset!=='neutral'; syncExpressions(true); queuePortrait();
+    lab?.stopMotion(); editHistory.barrier(A.id); finishRange(); expressionPreset=b.dataset.expression; expressionPlaying=expressionPreset!=='neutral'; syncExpressions(true); queuePortrait();
   };
   for (const input of panel.querySelectorAll('[data-expression-level]')) {
     bindRangeHistory(input,()=> 'expression:'+expressionPreset+':'+input.dataset.expressionLevel);
@@ -319,6 +355,20 @@ function bindExpressions() {
   $('#expressionSource').onclick=guard(async()=>{if (!A || show==='source' || !webglAvailable) return; show='source'; unpick(); await load(true);});
 }
 bindExpressions();
+const lab = globalThis.StandInLabs?.mount({
+  get:()=>({a:A,source:show==='source',ready:!!A&&webglAvailable&&shownAvatar===A.id&&show==='source',webgl:webglAvailable,stage,blocked:!!S.job?.on}),
+  call,ask,toast,
+  neutral:()=>{stopExpressionPlayback();expressionPreset='neutral';syncExpressions(true);},
+  info:()=>A ? expressionInfo() : null,
+  bindRangeHistory,rangeMeta,
+  record:(before,after,meta)=>{if(!A||equalEdit(before,after))return;editHistory.record(A.id,{'lab:environment':after},meta,{...historySnapshot(),'lab:environment':before});drawHistoryButtons();},
+  async onRigSaved(id){
+    await flushEdits(); if(!onAvatar(id))return;
+    const next=await call('/api/avatar/'+encodeURIComponent(id));
+    if(!onAvatar(id))return;A.info=next.info;A.builds=next.builds;
+    drawPanel(); await load(true);
+  }
+});
 
 // ---------------------------------------------------------------- the library
 function drawLibrary() {
@@ -370,7 +420,7 @@ const add = guard(async (f) => {
 
 // ---------------------------------------------------------------- one avatar
 async function open(id) {
-  stopExpressionPlayback();
+  lab?.leave(); stopExpressionPlayback();
   const mine = ++openNumber;
   finishRange(); busy('Opening');
   await flushEdits();
@@ -408,14 +458,14 @@ async function open(id) {
 async function load(keepView = false) {
   if (!A) return;
   const mine = ++loadNumber;
-  stopExpressionPlayback();
+  lab?.leavePreview(); stopExpressionPlayback();
   shownAvatar = null;
   syncExpressions();
   try { await loadModel(keepView, mine); } catch (e) {
     if (mine !== loadNumber) return;
     console.error(e);
     stage.clear();
-    syncExpressions(); tools();
+    syncExpressions(); lab?.sync(); tools();
     toast('This model can\'t be shown here, but it can still be converted.', true);
     busy(null);
   }
@@ -457,7 +507,7 @@ async function loadModel(keepView, mine) {
   }
   if (!onAvatar(id) || mine !== loadNumber) return;
   shownAvatar = id;
-  syncExpressions(true);
+  syncExpressions(true); lab?.sync(true);
   tools(); queuePortrait();
   busy(null);
 }
@@ -581,6 +631,7 @@ const list = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)
 
 const LEGS = { standard: 'Standard bones', 'separate leg bones': 'Separate leg bones, handled' };
 function drawPanel() {
+  lab?.sync();
   const i = A.info, f = i.found, s = A.settings;
   $('#name').value = A.name;
   const by = [i.license.author && `By ${i.license.author}`, `VRM ${i.version}`, `${num(i.tris)} triangles`].filter(Boolean).join(', ');
@@ -646,6 +697,7 @@ function drawParts() {
     li.onpointerleave = () => stage.light(null);
     return li;
   }));
+  filterParts();
 }
 function saveCut() {
   A.settings.cut = Object.fromEntries(Object.entries(pieces).filter(([, l]) => l.length).map(([p, l]) => [p, l.map((x) => x.seed)]));
@@ -965,7 +1017,9 @@ const lookFor = guard(async (group, k) => {
   openGroups.add(group);
   if (!S.advanced) await setAdvanced(true);
   drawOpts();
-  const r = document.querySelector(`#quick [data-k="${k}"]`) || document.querySelector(`#opts [data-k="${k}"]`) || document.querySelector(`#opts [data-group="${group}"]`);
+  const r = document.querySelector(`:is(#quick,#surfaceControls) [data-k="${k}"]`) || document.querySelector(`#opts [data-k="${k}"]`) || document.querySelector(`#opts [data-group="${group}"]`);
+  const pane = r?.closest('.inspector-pane');
+  if (pane) showInspector(pane.id.slice('pane-'.length));
   r?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   r?.classList.add('here');
   setTimeout(() => r?.classList.remove('here'), 3500);
@@ -1001,11 +1055,14 @@ function drawOpts() {
         : b && !b.current ? 'What was in front of the eyes is left out now. Press Convert again, then Install.'
           : 'Click an eye on the model. If something other than the painted eye lights up, hide it, then press Convert and Install.';
       answer.hidden = false;
+      showInspector('parts');
+      $('#partSearch').value = '';
+      filterParts();
       $('#parts').scrollIntoView({ block: 'nearest', behavior: 'smooth' });
       return;
     }
     if (l?.[1] === 'glow') {
-      answer.textContent = A.settings.options.glow ? 'Set it under Glow, right below. Then press Convert and Install.' : 'Glowing markings are turned off under Advanced settings, Textures.';
+      answer.textContent = A.settings.options.glow ? 'Open Materials and adjust Glow, then convert and install.' : 'Glowing markings are turned off under Advanced settings, Textures.';
       answer.hidden = false;
       return;
     }
@@ -1013,7 +1070,9 @@ function drawOpts() {
     if (l) { answer.textContent = await whatHappened(); answer.hidden = false; }
   });
   drawGlow();
-  $('#quick').replaceChildren(...quick.map((r) => row(r, o, set)), make('label', { className: 'looks' }, make('span', { textContent: 'Something looks wrong in the game?' }), pick), answer);
+  const surface = quick.filter(r => r.k === 'normal_strength');
+  $('#surfaceControls').replaceChildren(...surface.map(r => row(r, o, set)));
+  $('#quick').replaceChildren(...quick.filter(r => !surface.includes(r)).map(r => row(r, o, set)), make('label', { className: 'looks' }, make('span', { textContent: 'Something looks wrong in the game?' }), pick), answer);
   const front = new Set(quick.map((r) => r.k)), rest = Object.keys(S.defaults).filter((k) => changed(k) && !front.has(k)).length + Object.keys(A.settings.chains).length + Object.keys(A.settings.shine).length + Object.keys(A.textures).length;
   $('#more em').textContent = rest ? `${rest} changed` : '';
   $('#opts').replaceChildren(...GROUPS.filter((g) => !g.when || g.when()).map((g) => {
@@ -1145,6 +1204,7 @@ function drawPortrait() {
 
 // ---------------------------------------------------------------- convert and install
 function drawFooter() {
+  lab?.syncActions();
   drawHistoryButtons();
   const t = A.settings.target, b = A.builds[t], j = S.job, mine = j.on && j.avatar === A.id;
   const label = $('#studioSelection');
@@ -1168,6 +1228,8 @@ function drawFooter() {
     }
     box.append(...b.warnings.map((w) => make('p', { className: 'warn', textContent: w.text || w })));
   }
+  $('#buildDetails').hidden = !box.childElementCount;
+  if (b?.warnings?.length && !mine) $('#buildDetails').open = true;
   const g = S.game, on = g.targets?.[t], same = b && on?.avatar === A.id && on.build === String(b.built);
   $('#convert').disabled = !!j.on;
   $('#convert').className = b?.current ? '' : 'main';
@@ -1237,7 +1299,7 @@ $('#hidePart').onclick = () => {
   save({ hidden: s.hidden },{label:'part visibility'});
 };
 $('#name').onchange = guard(async (e) => { const id=A.id,name=e.target.value.trim().slice(0,80);if(!name){e.target.value=A.name;return;}A.name=name;await save({ name },{label:'avatar name'});if(!onAvatar(id))return;$('#name').value=A.name;await refresh(); });
-document.querySelectorAll('[data-who]').forEach((b) => { b.onclick = guard(async () => { const id=A.id; if(A.settings.target===b.dataset.who)return; A.settings.target = b.dataset.who; drawFooter(); await save({ target: b.dataset.who },{label:'replacement character'}); if(onAvatar(id)&&show === 'build') await load(true); }); });
+document.querySelectorAll('[data-who]').forEach((b) => { b.onclick = guard(async () => { const id=A.id; if(A.settings.target===b.dataset.who)return; A.settings.target = b.dataset.who; lab?.sync(); drawFooter(); await save({ target: b.dataset.who },{label:'replacement character'}); if(onAvatar(id)&&show === 'build') await load(true); }); });
 document.querySelectorAll('[data-show]').forEach((b) => { b.onclick = guard(async () => { if (show === b.dataset.show) return; if (authoredNormals) compareNormals(false); show = b.dataset.show; pickGlow(false); unpick(); await load(true); }); });
 document.querySelectorAll('[data-tool]').forEach((b) => {
   b.onclick = () => {
@@ -1307,7 +1369,7 @@ $('#remove').onclick = guard(async () => {
   const id=A.id; const s = await call(`/api/avatar/${id}/remove`, {});
   editHistory.forget(id);for(const key of expressionLevels.keys())if(key.startsWith(id+'/'))expressionLevels.delete(key);
   const label = $('#studioSelection'); if (label) label.textContent = label.title = '';
-  A = null; shownAvatar = null; ++openNumber; ++loadNumber; drawHistoryButtons();
+  lab?.leave(); A = null; shownAvatar = null; ++openNumber; ++loadNumber; drawHistoryButtons();
   stage.clear();
   unpick();
   $('#panel').hidden = $('#tools').hidden = true;
