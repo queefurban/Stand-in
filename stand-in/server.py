@@ -12,6 +12,7 @@ import shutil
 import subprocess
 import sys
 import threading
+import tempfile
 import time
 import traceback
 import urllib.parse
@@ -21,18 +22,23 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "engine"))
 import install  # noqa: E402
+import diagnostics  # noqa: E402
+import expression_settings  # noqa: E402
 import mod  # noqa: E402
 import rig  # noqa: E402
 import runner  # noqa: E402
 import selfupdate  # noqa: E402
 import updates  # noqa: E402
 from vrm_prep import INFO_FORMAT, Vrm, VrmError  # noqa: E402
+from expression_poses import profile_stamp  # noqa: E402
 
 LIB = os.environ.get("STANDIN_LIBRARY") or os.path.join(os.path.expanduser("~"), "Stand-In library")  # launch.ps1 decides and passes it on
 UI = os.path.join(HERE, "ui")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg",
          ".glb": "model/gltf-binary", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml"}
-SERVED = re.compile(r"^(preview\.glb|thumb\.png|textures/[0-9]+_(color|normal|glow)_[0-9a-f]+\.(png|jpg)|build/(jason|lucia)/(model\.glb|sheet\.png|sheet_n\.png|sheet_e\.png|portrait\.png|log\.txt))$")
+PREVIEW_FORMAT = 4  # only the derived source GLB, never the conversion or an installed model
+BUILD_PICTURES = ("sheet.png", "sheet_n.png", "sheet_e.png", "model_s.tex", "portrait.png")
+SERVED = re.compile(r"^(preview\.glb|thumb\.png|textures/[0-9]+_(color|normal|glow)_[0-9a-f]+\.(png|jpg)|build/(jason|lucia)/(model\.glb|model_s\.tex|sheet\.png|sheet_n\.png|sheet_e\.png|portrait\.png|log\.txt))$")
 ENGINE = 5  # goes up when the converter makes something new; finished avatars of an older one are marked as out of date
 # Every setting of an avatar: its start value, then True/False, a list of words, or (least, most); "auto" next to numbers means "work it out".
 OPTIONS = dict(
@@ -143,8 +149,6 @@ class Library:
             known = "clear" in a["info"]
             v = Vrm(os.path.join(self.dir(aid), "source.vrm"))
             a["info"] = v.summary()
-            if v.default_shapes():  # the preview shows saved body sliders since format 4
-                v.write_copy(os.path.join(self.dir(aid), "preview.glb"), for_blender=False)
             if not known:
                 leave_out_clear(a)
             self.put(a)
@@ -154,11 +158,40 @@ class Library:
         write_json(os.path.join(self.dir(a["id"]), "avatar.json"), a)
 
     def vrm(self, aid):
-        if self.open[0] != aid:
-            self.open = (aid, Vrm(os.path.join(self.dir(aid), "source.vrm")))
+        source = os.path.join(self.dir(aid), "source.vrm")
+        st = os.stat(source)
+        key = (aid, profile_stamp(source), st.st_size, st.st_mtime_ns)
+        if self.open[0] != key:
+            self.open = (key, Vrm(source))
         return self.open[1]
 
-    def job(self, a, target):
+    def preview(self, aid):
+        """Open the current derived preview; refresh older copies on demand, never settings, builds or installs."""
+        with lock:
+            d = self.dir(aid)
+            path, stamp = os.path.join(d, "preview.glb"), os.path.join(d, "preview-format.json")
+            source = os.path.join(d, "source.vrm")
+            profile = profile_stamp(source)
+            st = os.stat(source)
+            key = {"format": PREVIEW_FORMAT, "expression_mapping": profile, "source_size": st.st_size, "source_mtime_ns": st.st_mtime_ns} if profile else PREVIEW_FORMAT
+            if os.path.isfile(path) and read_json(stamp) == key:
+                return path
+            # No Blender or game access. A failed rebuild leaves the old preview and avatar intact.
+            tmp = None
+            try:
+                with tempfile.NamedTemporaryFile(dir=d, prefix=".preview-", suffix=".glb", delete=False) as f:
+                    tmp = f.name
+                self.vrm(aid).write_copy(tmp, for_blender=False)
+                os.replace(tmp, path)
+                write_json(stamp, key)
+            except (OSError, VrmError) as e:
+                raise Bad(f"The source preview couldn't be refreshed: {e}") from e
+            finally:
+                if tmp and os.path.isfile(tmp):
+                    os.remove(tmp)
+            return path
+
+    def job(self, a, target, *, legacy_face=False, legacy_spread=False, legacy_aliases=False, legacy_crease=False):
         """What a conversion is made from. Its fingerprint tells whether a finished one is still current."""
         d = self.dir(a["id"])
         s = a["settings"]
@@ -169,6 +202,24 @@ class Library:
             j["swing_from"] = os.path.join(d, a["swing_from"])
         mark = {k: v for k, v in j.items() if k not in ("vrm", "skeleton", "name", "swing_from")} | dict(files=a.get("marks", {}), swing=bool(a.get("swing_from")), engine=ENGINE)
         mark["options"] = {k: v for k, v in s["options"].items() if not k.startswith("portrait_")}  # the picture alone can be taken again
+        # Earlier non-default bakes applied scaling before limiting the authored
+        # normals. The revised multiplier acts on that limited baseline.
+        # Leave the fingerprints of unchanged 100% builds alone.
+        if s["options"]["normal_strength"] != 1.0:
+            mark["normal_strength_curve"] = 2
+        found = a.get("info", {}).get("found", {})
+        if not legacy_face and (
+                (s["options"].get("face") and s["options"].get("face_strength", 1)>0 and
+                 {"VisOpen","VisSpread","VisRound"}.issubset(found.get("face", [])))
+                or (s["options"].get("jaw") and found.get("viseme_jaw"))):
+            # Only rebuild if a new optional mouth pose or jaw source can actually affect this conversion.
+            # Preview refresh itself never invalidates builds or writes to the game.
+            mark["authored_viseme_geometry"] = 2 if found.get("viseme_spread_ee") and not legacy_spread and s["options"].get("face") and s["options"].get("face_strength",1)>0 and {"VisOpen","VisSpread","VisRound"}.issubset(found.get("face",[])) else 1
+        if not legacy_face and not legacy_aliases and (found.get("native_alias_blink") or
+                (found.get("native_alias_face") and s["options"].get("face") and s["options"].get("face_strength",1)>0)):
+            mark["authored_face_aliases"] = 1
+        if not legacy_crease and not legacy_face and found.get("authored_crease_groups"):
+            mark["authored_crease_groups"] = 1
         return j, hashlib.sha256(json.dumps(mark, sort_keys=True).encode()).hexdigest()[:16]
 
     def full(self, aid):
@@ -178,8 +229,8 @@ class Library:
             r = read_json(os.path.join(d, "build", t, "report.json"))
             if r and r.get("ok"):
                 r["current"] = r.get("mark") == self.job(a, t)[1]
-                r["engine_old"] = r.get("engine", 1) != ENGINE
-                r["pictures"] = [n for n in ("sheet.png", "sheet_n.png", "sheet_e.png", "portrait.png") if os.path.isfile(os.path.join(d, "build", t, n))]
+                r["engine_old"] = r.get("engine", 1) != ENGINE or (not r["current"] and r.get("mark") in (self.job(a, t, legacy_face=True)[1], self.job(a, t, legacy_spread=True, legacy_aliases=True, legacy_crease=True)[1], self.job(a,t,legacy_crease=True)[1]))
+                r["pictures"] = [n for n in BUILD_PICTURES if os.path.isfile(os.path.join(d, "build", t, n))]
                 r["portrait_current"] = r.get("portrait") == {k: v for k, v in a["settings"]["options"].items() if k.startswith("portrait_")}
                 a["builds"][t] = r
         return a
@@ -213,6 +264,7 @@ class Library:
         leave_out_clear(a)
         try:
             v.write_copy(os.path.join(d, "preview.glb"), for_blender=False)
+            write_json(os.path.join(d, "preview-format.json"), PREVIEW_FORMAT)
             t = v.thumbnail()
             if t and bytes(t[:4]) == b"\x89PNG":
                 with open(os.path.join(d, "thumb.png"), "wb") as f:
@@ -364,15 +416,23 @@ class Converter:
             if shutil.disk_usage(d).free < 1 << 30:
                 raise Bad("Less than 1 GB free on this drive. Make some room first.")
             job, mark = lib.job(a, target)
-            out = os.path.join(d, "build", target + ".new")
+            final = os.path.join(d, "build", target)
+            out = final + ".new"
+            # Recover an interrupted Windows directory exchange before starting another job.
+            previous = final + ".previous"
+            if not os.path.exists(final) and os.path.isdir(previous):
+                os.replace(previous, final)
             shutil.rmtree(out, ignore_errors=True)
             os.makedirs(out)
             job["out"] = out
             jf = os.path.join(out, "job.json")
             write_json(jf, job)
+            try:
+                self.proc = runner.start(blender, jf)
+            except OSError as e:
+                raise Bad(f"Blender couldn't start: {e}") from e
             self.stopped = False
             self.state = dict(on=True, avatar=aid, target=target, pct=1, text="Starting Blender", error=None, done=False, at=time.time())
-            self.proc = runner.start(blender, jf)
         threading.Thread(target=self._watch, args=(aid, target, out, mark), daemon=True).start()
         tell()
 
@@ -404,14 +464,34 @@ class Converter:
                     o = json.load(f)["options"]
                 rep.update(mark=mark, engine=ENGINE, built=time.time(), portrait={k: v for k, v in o.items() if k.startswith("portrait_")})
                 write_json(os.path.join(out, "report.json"), rep)
-                final = out[:-4]
-                shutil.rmtree(final, ignore_errors=True)
-                os.replace(out, final)
+                self.publish(out)
         except Exception as e:
             traceback.print_exc()
             err = f"The conversion couldn't be finished ({type(e).__name__}: {e})."
         self.state.update(on=False, done=not err, error=err, pct=100 if not err else self.state["pct"])
         tell()
+
+    @staticmethod
+    def publish(out):
+        """Only complete local builds replace the snapshot. Never delete the good one to make room."""
+        final = out[:-4]  # the converter's own fixed build/<target>.new path
+        previous = final + ".previous"
+        with lock:
+            if os.path.isdir(previous) and not os.path.isdir(final):
+                os.replace(previous, final)
+            if os.path.isdir(previous):  # a successful previous publish might have left locked files
+                shutil.rmtree(previous)
+            had_final = os.path.isdir(final)
+            if had_final:
+                os.replace(final, previous)
+            try:
+                os.replace(out, final)
+            except OSError:
+                if had_final:
+                    os.replace(previous, final)
+                raise
+            if had_final:
+                shutil.rmtree(previous, ignore_errors=True)
 
     def stop(self):
         if self.state.get("on") and self.proc:
@@ -631,6 +711,14 @@ class Handler(BaseHTTPRequestHandler):
                 return self.reply(200, updater.state)
             if path == "/api/state":
                 return self.reply(200, state())
+            if path == "/api/game-expressions":
+                return self.reply(200, expression_settings.snapshot(installer(), avatar_mod().installed()))
+            if path == "/api/diagnostics":
+                try:
+                    m = avatar_mod().status()
+                except (OSError, ValueError, KeyError, TypeError):
+                    m = {}
+                return self.reply(200, diagnostics.snapshot(installer(), m, VERSION, ENGINE, LIB))
             if path == "/api/said":
                 i, t = installer(), (q.get("target") or [""])[0]
                 if t not in install.KEY:
@@ -640,10 +728,16 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 return self.reply(200, lib.full(m.group(1)))
             m = re.fullmatch(r"/files/([a-z0-9_]+)/(.+)", path)
-            if m and SERVED.match(m.group(2)):
-                p = os.path.join(lib.dir(m.group(1)), *m.group(2).split("/"))
-                if os.path.isfile(p):
-                    return self.send_file(p)
+            if m and SERVED.fullmatch(m.group(2)):
+                aid, name = m.groups()
+                lib.dir(aid)  # includes ID and avatar-record checks
+                p = os.path.join(os.path.realpath(LIB), aid, *name.split("/"))
+                # Do not follow links/junctions to records outside the named artifact.
+                if os.path.normcase(os.path.realpath(p)) == os.path.normcase(p):
+                    if name == "preview.glb":
+                        p = lib.preview(aid)
+                    if os.path.isfile(p):
+                        return self.send_file(p)
             self.reply(404, dict(error="Not found."))
         except (Bad, VrmError, install.InstallError) as e:
             self.reply(400, dict(error=str(e)))
@@ -745,6 +839,11 @@ class Handler(BaseHTTPRequestHandler):
                 m = avatar_mod()
                 r = m.update() if path.endswith("update") else m.undo()
             return dict(result=r, **state())
+        if path == "/api/game-expressions":
+            with lock:
+                if updater.state["on"] or conv.state.get("on"):
+                    raise Bad("Wait until the current update or conversion is finished.")
+                return expression_settings.save(installer(), avatar_mod().installed(), d)
         if path == "/api/config":
             if d.get("game"):
                 g = d["game"].strip().strip('"')

@@ -1809,6 +1809,9 @@ impl FrontendState {
     /// 12-19: drops the swap without restoring (its ped's memory may be freed). Leaks its copies.
     fn forget_native_swap(&mut self, why: &str) {
         if let Some(s) = self.native_swap.take() {
+            if let Some((_, path)) = &self.native_swap_key {
+                viper::log!("SI_DIAG status=restored reason=streaming_drop file={path:?}");
+            }
             let t = s.forget_keep_textures();
             self.keep_textures(t);
         }
@@ -2110,6 +2113,9 @@ impl FrontendState {
 
     fn restore_one_swap(&mut self, g: &Game<'_>) {
         if let Some(mut swap) = self.native_swap.take() {
+            if let Some((_, path)) = &self.native_swap_key {
+                viper::log!("SI_DIAG status=restored reason=restore file={path:?}");
+            }
             swap.restore(g);
         }
         self.native_swap_key = None;
@@ -2691,6 +2697,8 @@ impl FrontendState {
             }
             *viper::native_mesh::NATIVE_PIN.lock() = pins;
         }
+        let diag_target = match &target { Target::Model(m) if *m == JASON => "jason", Target::Model(m) if *m == LUCIA => "lucia", _ => "other" };
+        viper::log!("SI_DIAG target={diag_target} status=attempt reason=native_install file={glb_path:?}");
         let installed = if muspo {
             viper::native_mesh::NativePedMeshSwap::install_muspo_maps(g,&me,&asset,self.muspo_maps)
         } else if let Some((Some(t), aux, fur)) = reuse.filter(|_| viper::native_mesh::NATIVE_MULTI.load(core::sync::atomic::Ordering::Relaxed)) {
@@ -2718,6 +2726,7 @@ impl FrontendState {
                     "model-replacement: '{glb_path}' is built into the character's own mesh and follows the game's animation{}",
                     if note.is_empty() { String::new() } else { alloc::format!(" ({note})") }
                 );
+                viper::log!("SI_DIAG target={diag_target} status=on reason=native_install file={glb_path:?}");
                 self.render_status = RenderStatus::InGame;
                 self.native_swap_retries = 0;
                 if self.play_as.is_some() && !on_npc {
@@ -2756,9 +2765,12 @@ impl FrontendState {
                 self.install_hold = 0;
                 let note = viper::native_mesh::last_install_note();
                 let why = if note.is_empty() { String::from("the in-game mesh swap was refused") } else { note };
+                let diag_reason = if why.contains("no skinned outfit part") { "outfit_not_ready" } else if why.contains("the outfit layout changed") { "outfit_changed" } else { "native_refused" };
+                viper::log!("SI_DIAG target={diag_target} status=refused reason={diag_reason} file={glb_path:?}");
                 fit_reset(on_npc as usize);
                 if in_scene {
                     self.native_swap_retry_at = viper_rt::sys::now_ms() + 5000;
+                    viper::log!("SI_DIAG target={diag_target} status=waiting reason=scene_retry file={glb_path:?}");
                     viper::log!("model-replacement: the avatar could not go on in this scene ({why}); next try in 5 s");
                     return false;
                 }
@@ -2788,9 +2800,11 @@ impl FrontendState {
                         viper::log!("model-replacement: the avatar does not fit this outfit; default outfit again (native_redress, {} in a row, #{})", tries + 1, n + 1);
                     }
                     self.native_swap_retry_at = viper_rt::sys::now_ms() + wait;
+                    viper::log!("SI_DIAG target={diag_target} status=waiting reason={diag_reason} file={glb_path:?}");
                     viper::log!("model-replacement: outfit parts not ready ({why}); trying again in {} s ({}/63)", wait / 1000, self.native_swap_retries);
                     return false;
                 }
+                viper::log!("SI_DIAG target={diag_target} status=fallback reason={diag_reason} file={glb_path:?}");
                 self.note_overlay(g, &glb_path, &why);
                 self.native_swap_failed_ped = Some(ped_ptr);
                 false
@@ -5735,6 +5749,7 @@ fn apply_live_toml(s: &mut FrontendState, g: &Game<'_>, text: &str) {
     viper::native_mesh::NATIVE_FACES.store(get_bool("native_faces").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_FACE_GAIN.store(get("native_face_gain").and_then(parse_f32).unwrap_or(1.0).clamp(0.0, 2.0).to_bits(), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_FACE_GAZE.store(get("native_face_gaze").and_then(parse_f32).unwrap_or(0.45).clamp(0.0, 1.0).to_bits(), core::sync::atomic::Ordering::Relaxed);
+    viper::native_mesh::NATIVE_VISEME_MIX.store(get("native_viseme_mix").and_then(parse_f32).filter(|v| v.is_finite()).unwrap_or(0.25).clamp(0.0, 1.0).to_bits(), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_FACE_MOUTH.store(get("native_face_mouth").and_then(parse_f32).unwrap_or(1.0).clamp(0.0, 3.0).to_bits(), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_WEIGHT.store(get_bool("native_weight").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_WEIGHT_LIGHT.store(get_bool("native_weight_light").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
@@ -5742,6 +5757,15 @@ fn apply_live_toml(s: &mut FrontendState, g: &Game<'_>, text: &str) {
     viper::native_mesh::NATIVE_FINGERS.store(get_bool("native_fingers").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_MOOD.store(get_bool("native_mood").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_MOOD_CHEER.store(get_bool("native_mood_cheer").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
+    {
+        use core::sync::atomic::Ordering::Relaxed;
+        let gain = |key| get(key).and_then(parse_f32).filter(|x| x.is_finite()).unwrap_or(1.0).clamp(0.0, 1.5).to_bits();
+        let ear = gain("native_mood_ear_gain");
+        let tail = gain("native_mood_tail_gain");
+        viper::native_mesh::NATIVE_MOOD_EAR_GAIN.store(ear, Relaxed);
+        viper::native_mesh::NATIVE_MOOD_TAIL_GAIN.store(tail, Relaxed);
+        viper::log!("mood212: bounded ear/tail gains, independent back wings only, ear={:.2} tail={:.2}", f32::from_bits(ear), f32::from_bits(tail));
+    }
     viper::native_mesh::NATIVE_MOOD_GAIN.store(get("native_mood_gain").and_then(parse_f32).unwrap_or(1.0).clamp(0.0, 1.5).to_bits(), core::sync::atomic::Ordering::Relaxed);
     HIDE_WATCH.store(get_bool("native_hide_watch").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
     PORTRAITS_ON.store(get_bool("native_portraits").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);

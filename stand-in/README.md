@@ -6,6 +6,24 @@ It works with humanoid avatars of any kind: people, anthro and furry characters,
 
 **Add a VRM → pick Jason or Lucia → Convert → Install → F2 in the game.**
 
+## Avatar Studio
+
+Open Settings to choose System, Light, or Dark. UI theme does not change the avatar's lighting. Choose an avatar to compare Original + edits with Last conversion: the former previews supported material and visibility edits, while the latter keeps the last converted file unchanged. Compare with 100% normals temporarily shows the authored strength without changing your saved slider. A status beside each option explains whether it changes the live view, estimates the portrait framing, needs conversion, affects files, or needs verification in game. Library edits never install themselves.
+
+### Expressions
+
+Open Expressions on a loaded source avatar to audition only the authored poses and mapped appendages available on that rig. Talk is a sample, not phoneme recognition; closing the panel restores rest. Intensity levels here are temporary. Settings > Gameplay expression intensity instead configures all avatars for supported, hash-verified native builds, with the game closed and a backup before saving. It is not exact gameplay preview.
+
+### Generic expression mapping
+
+Stand-In recognizes valid VRM expressions and known VRChat, ARKit and Unified Expression roles across compatible rigs. Available poses and mapped chain counts depend on the actual source, and unsupported expressions stay disabled or clearly labeled. A validated user-local mapping may supply exact authored geometry-backed gestures for a particular source identity; mappings and private avatar files are not included. Multi-joint tail samples move along the actual chain, not just the root. The public native expression build has no experimental partner-body collision trial.
+
+### Undo and redo
+
+Ctrl+Z undoes recent editor changes and Ctrl+Y or Ctrl+Shift+Z redoes them. A slider drag is one edit. You can also use Undo edit and Redo edit. History is limited to this session and the selected avatar; source uploads, conversions, installations, global game settings and camera/playback controls are separate and are not undoable here.
+
+New conversions preserve authored opposing/hard normal groups that should not be welded together. Earlier converted files remain unchanged; an affected library item explains that conversion is outdated. Keep a backup before converting again. This does not repair cloth folds, clipping or existing baked geometry by itself.
+
 The rest of this page is for when you need it.
 
 - [What you need](#what-you-need)

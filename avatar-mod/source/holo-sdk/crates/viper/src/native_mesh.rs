@@ -2452,8 +2452,8 @@ const OWN_STEP: usize = 768;
 const OWN_REFUSALS: u32 = 2;
 /// A block that holds nothing but pieces of our meshes. Pieces are never given back (drawing can outlive a swap), so it only fills up.
 struct OwnBlock { kind: (u64, u64), at: usize, used: usize }
-struct OwnBlocks { blocks: Vec<OwnBlock>, refused: u32 }
-static OWN_BLOCKS: viper_rt::sys::Mutex<OwnBlocks> = viper_rt::sys::Mutex::new(OwnBlocks { blocks: Vec::new(), refused: 0 });
+struct OwnBlocks { blocks: Vec<OwnBlock>, refused: u32, reserved: usize, requested: usize, placements: usize, fallbacks: usize }
+static OWN_BLOCKS: viper_rt::sys::Mutex<OwnBlocks> = viper_rt::sys::Mutex::new(OwnBlocks { blocks: Vec::new(), refused: 0, reserved: 0, requested: 0, placements: 0, fallbacks: 0 });
 impl OwnBlocks {
     /// Room for `len` bytes in a block we have, on a multiple of `OWN_STEP`, with the pad kept free at the block's end.
     fn fit(&mut self, kind: (u64, u64), len: usize) -> Option<usize> {
@@ -2477,19 +2477,30 @@ unsafe fn own_block_place(allocate: &dyn Fn((u64, u64), usize) -> usize, kind: (
     let mut own = OWN_BLOCKS.lock();
     let at = match own.fit(kind, len) {
         Some(at) => at,
-        None if own.refused >= OWN_REFUSALS => return None,
+        None if own.refused >= OWN_REFUSALS => {
+            own.fallbacks = own.fallbacks.saturating_add(1);
+            if own.fallbacks % 64 == 1 { crate::log!("mesh retention: fallback requests={}, own reserved bytes={}, requested bytes={}", own.fallbacks, own.reserved, own.requested); }
+            return None;
+        },
         None => {
             let p = allocate(kind, OWN_ROOM);
             if !plausible(p) || p >> 40 != 0 || !nm_is_writable(p.next_multiple_of(ONE_BLOCK), ONE_BLOCK) {
                 own.refused += 1;
+                own.fallbacks = own.fallbacks.saturating_add(1);
                 crate::log!("mesh memory: no {} MB for a block of our own ({p:#x}); a place among the game's buffers instead (native_own_block)", OWN_ROOM >> 20);
                 return None;
             }
             own.add(kind, p, OWN_ROOM);
+            own.reserved = own.reserved.saturating_add(OWN_ROOM);
             crate::log!("mesh memory: {} MB at {p:#x}, blocks of our own now: {}", OWN_ROOM >> 20, own.blocks.len());
             own.fit(kind, len)?
         }
     };
+    own.placements = own.placements.saturating_add(1);
+    own.requested = own.requested.saturating_add(len);
+    if own.placements % 64 == 1 {
+        crate::log!("mesh retention: own reserved bytes={}, requested bytes={}, placements={}, fallback requests={}, retained object-copy bytes={}", own.reserved, own.requested, own.placements, own.fallbacks, RETAINED_COPY_BYTES.load(core::sync::atomic::Ordering::Relaxed));
+    }
     crate::log!("mesh memory {at:#x}, {len} bytes: inside one 4 MB block, our own, {} KB into it", (at & (ONE_BLOCK - 1)) >> 10);
     Some(at)
 }
@@ -2497,10 +2508,12 @@ unsafe fn own_block_place(allocate: &dyn Fn((u64, u64), usize) -> usize, kind: (
 
 // Session-owned copies. Render commands can outlive a component swap, so retain
 // the backing objects for the process lifetime, like the runtime texture objects.
+static RETAINED_COPY_BYTES: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 unsafe fn player_copy(src:usize,len:usize)->Option<usize>{
     if !plausible(src)||!nm_is_readable(src,len){return None;}
     let dst=alloc::vec![0u128;(len+15)/16].leak().as_mut_ptr() as usize;
     core::ptr::copy_nonoverlapping(src as *const u8,dst as *mut u8,len);
+    RETAINED_COPY_BYTES.fetch_add(((len+15)/16)*16, core::sync::atomic::Ordering::Relaxed);
     Some(dst)
 }
 unsafe fn player_mesh(drw:usize,model:usize,gd:&GeometryDesc,vcl:usize,built:&BuiltSoaVb,md:&[u8],hdr:u64)->Option<(usize,usize,usize)>{
@@ -2705,6 +2718,7 @@ struct SavedVbFull {
 /// component visibility flag, LOD pointer, model geometry count, and shader texture cleanly
 /// on [`NativePedMeshSwap::restore`].
 pub struct NativePedMeshSwap {
+    palette_sweep_wait: u8,
     remaps:Vec<(Vec<u16>,Vec<u16>)>,
     /// Extra drawables hidden by bucket mask (render-data paths): (drawable, original masks).
     hidden_drawables: Vec<(usize, [u32; 4])>,
@@ -4137,6 +4151,7 @@ impl NativePedMeshSwap {
             killed: Vec::new(),
             parts: Vec::new(),
             remaps:Vec::new(),
+            palette_sweep_wait: 0,
             ped_ptr,
             hosts: alloc::vec![host_comp_idx],
             host_comp_idx,
@@ -6657,6 +6672,7 @@ impl NativePedMeshSwap {
             killed,
             parts,
             remaps,
+            palette_sweep_wait: 0,
             ped_ptr,
             hosts: hosts_used.clone(),
             host_comp_idx: hosts_used[0],
@@ -7364,6 +7380,7 @@ impl NativePedMeshSwap {
     /// does this, and it stays after the weapon is gone): what we hid and rebound then belongs
     /// to the old render data, which the game may free.
     pub fn render_data_moved(&self) -> bool {
+        let _query_scope = NmqScope::enter(2);
         let now=render_data_ptrs(self.comp_guard.draw_handler);
         let old=&self.comp_guard.backups;
         if now.is_empty() || old.len()!=now.len(){return true;}
@@ -7627,10 +7644,21 @@ impl NativePedMeshSwap {
         // tick_texture validated the current outfit immediately before this call.
         let mut n = self.comp_guard.reassert(&self.hosts);
         if self.tex_bound && NATIVE_LOD_SLOTS.load(core::sync::atomic::Ordering::Relaxed) {
-            use core::sync::atomic::{AtomicU32, Ordering::Relaxed};
-            static SWEEP_TICK: AtomicU32 = AtomicU32::new(0);
-            if SWEEP_TICK.fetch_add(1, Relaxed) % 60 == 0 {
-                self.palmap_sweep();
+            use core::sync::atomic::{AtomicU64, Ordering::Relaxed};
+            static SWEEP_CALL: AtomicU64 = AtomicU64::new(0);
+            static SWEEP_LAST: AtomicU64 = AtomicU64::new(u64::MAX - 16);
+            let ticket = SWEEP_CALL.fetch_add(1, Relaxed);
+            if self.palette_sweep_wait != 0 {
+                self.palette_sweep_wait -= 1;
+            } else {
+                let last = SWEEP_LAST.load(Relaxed);
+                // A due swap retries on its next eligible call. Odd spacing lets a
+                // stable partner progress even if the other swap is reinstalled each frame.
+                if (17..(1u64 << 63)).contains(&ticket.wrapping_sub(last))
+                    && SWEEP_LAST.compare_exchange(last, ticket, Relaxed, Relaxed).is_ok() {
+                    self.palette_sweep_wait = 59;
+                    self.palmap_sweep();
+                }
             }
         }
         // Exact-bone palettes: the game may rebuild them from the original outfit data.
@@ -10414,6 +10442,8 @@ pub static NATIVE_HANDS_FILE: viper_rt::sys::Mutex<Option<Vec<u8>>> = viper_rt::
 pub static NATIVE_MOOD: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
 /// 12-26: see `happy_mesh.py`. Toml `native_mood_cheer`.
 pub static NATIVE_MOOD_CHEER: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+pub static NATIVE_MOOD_EAR_GAIN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x3f80_0000);
+pub static NATIVE_MOOD_TAIL_GAIN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x3f80_0000);
 pub static NATIVE_MOOD_GAIN: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x3f80_0000);
 
 type SprM3 = [[f32; 3]; 3];
@@ -10537,23 +10567,45 @@ struct SprMood {
     ax: [f32; 2],
 }
 
-fn mood_joints(fj: &[SprFileJoint], fk: &[u8]) -> Vec<Option<SprMood>> {
+fn mood_joints(fj: &[SprFileJoint], fk: &[u8], names: &[String], no_cloth: bool) -> Vec<Option<SprMood>> {
     let mut d = alloc::vec![(0usize, 0u8); fj.len()];
     let mut len = alloc::vec![0u8; fj.len()];
+    let mut span = alloc::vec![0.0f32; fj.len()];
+    let mut path = alloc::vec![0.0f32; fj.len()];
+    let mut wing_ok = alloc::vec![true; fj.len()];
     for i in 0..fj.len() {
         d[i] = if fj[i].0 < 0 { (i, 0) } else { let (r, k) = d[fj[i].0 as usize]; (r, k + 1) };
-        len[d[i].0] = len[d[i].0].max(d[i].1 + 1);
+        let (root, depth) = d[i];
+        len[root] = len[root].max(depth + 1);
+        let l = spr_len(spr_sub(fj[i].3, fj[i].2));
+        path[i] = l + if fj[i].0 >= 0 { path[fj[i].0 as usize] } else { 0.0 };
+        span[root] = span[root].max(path[i]);
+        wing_ok[root] &= fk[i] == 4 && fj[i].1 == fj[root].1;
     }
     (0..fj.len()).map(|i| {
         let (root, depth) = d[i];
         let n = len[root];
-        let (y, z) = (fj[i].3[1] - fj[i].2[1], fj[i].3[2] - fj[i].2[2]);
+        let [x, y, z] = fj[i].2;
+        let (y, z) = (fj[i].3[1] - y, fj[i].3[2] - z);
         let l = crate::glb::sqrt_f32(y * y + z * z);
         let ax = if l > 1e-4 { [-z / l, y / l] } else { [0.0, 1.0] };
+        let base = fj[root].2;
+        let name = names.get(fj[root].1 as usize).map(|s| s.as_str()).unwrap_or("");
         match fk[i] {
-            // tufts at the tail's base are chains of one joint
-            0 if n >= 3 => Some(SprMood { side: 0, depth, n, ax }),
-            1 if fj[root].2[0].abs() > 0.02 => Some(SprMood { side: if fj[root].2[0] > 0.0 { 1 } else { -1 }, depth, n, ax }),
+            // A short genuinely weighted midline rear tail can also emote.
+            // Very short accessory tufts at its base still do not.
+            0 if n >= 3 || (name == "Hips" && base[0].abs() < 0.08 && base[1] > 0.025 && span[root] >= 0.16) =>
+                Some(SprMood { side: 0, depth, n, ax }),
+            1 if base[0].abs() > 0.02 =>
+                Some(SprMood { side: if base[0] > 0.0 { 1 } else { -1 }, depth, n, ax }),
+            // Do not drive arm-/hand-owned wing membranes, or any wing in
+            // a model with a cloth sheet. Spine anchor + laterally outward
+            // root + coherent typed chain are all required. Root only,
+            // since every downstream joint is already transformed by it.
+            4 if no_cloth && depth == 0 && wing_ok[root] && n >= 2
+                && matches!(name, "Spine2" | "Spine3" | "Spine5")
+                && x.abs() > 0.035 && (fj[i].3[0] - x) * x.signum() > 0.06 =>
+                Some(SprMood { side: if x > 0.0 { 2 } else { -2 }, depth, n, ax }),
             _ => None,
         }
     }).collect()
@@ -10565,11 +10617,12 @@ struct MoodPose {
     ear: [[f32; 2]; 2],
     up: f32,
     wag: f32,
+    wing: f32,
     phase: f32,
     /// How many times harder the tail is held in shape: a limp tail doesn't wag, it trails behind.
     firm: f32,
 }
-const MOOD_REST: MoodPose = MoodPose { ear: [[0.0; 2]; 2], up: 0.0, wag: 0.0, phase: 0.0, firm: 1.0 };
+const MOOD_REST: MoodPose = MoodPose { ear: [[0.0; 2]; 2], up: 0.0, wag: 0.0, wing: 0.0, phase: 0.0, firm: 1.0 };
 static MOOD_NOW: viper_rt::sys::Mutex<MoodPose> = viper_rt::sys::Mutex::new(MOOD_REST);
 
 fn spr_sin(x: f32) -> f32 {
@@ -10579,14 +10632,19 @@ fn spr_sin(x: f32) -> f32 {
 /// The turn of one joint in bind space (x = the character's left, y = back, z = up); None = none.
 fn mood_turn(m: &MoodPose, j: &SprMood) -> Option<SprM3> {
     let d = j.depth as usize;
-    let (x, y, z) = if j.side != 0 {
+    let (x, y, z) = if j.side.abs() == 2 {
+        // Positive wing means a gentle lift/spread. X is character left,
+        // Y is back, Z up. Rotate only the allowed independent root.
+        (0.0, -m.wing * j.side.signum() as f32, 0.0)
+    } else if j.side != 0 {
         let share = [0.6f32, 0.3, 0.1];
         let all: f32 = share.iter().take(j.n as usize).sum();
         let k = share.get(d).copied().unwrap_or(0.0) / all;
         let e = m.ear[if j.side > 0 { 0 } else { 1 }];
         (-e[0] * k, e[1] * k * j.side as f32, 0.0)
     } else {
-        let up = [0.5f32, 0.3, 0.2].get(d).copied().unwrap_or(0.0);
+        let weights = [0.5f32, 0.3, 0.2];
+        let up = weights.get(d).copied().unwrap_or(0.0) / weights.iter().take(j.n as usize).sum::<f32>();
         // the wag runs down the tail
         let mut a = m.phase - 0.12 * d as f32;
         while a < -core::f32::consts::PI {
@@ -10594,9 +10652,10 @@ fn mood_turn(m: &MoodPose, j: &SprMood) -> Option<SprM3> {
         }
         let n = j.n as f32;
         let base = ((n - 8.0) / 3.0).clamp(0.0, 1.0);
-        let even = if d == 0 { 0.5 } else { 1.0 } / n;
+        let even = if n <= 2.0 { 1.0 / n } else { (if d == 0 { 0.5 } else { 1.0 }) / n };
         let share = even + (2.0 * (n - d as f32) / (n * (n + 1.0)) - even) * base;
-        (m.up * up, 0.0, m.wag * spr_sin(a) * share)
+        let wag = if n <= 2.0 { m.wag.min(0.56) } else { m.wag };
+        (m.up * up, 0.0, wag * spr_sin(a) * share)
     };
     if x.abs() + y.abs() + z.abs() < 1e-4 {
         return None;
@@ -10649,8 +10708,15 @@ impl Feel {
 
     /// `w`: the shares of the face's shapes (`FACE_CH`), `dt` seconds later.
     fn step(&mut self, w: &[f32; FACE_N], ev: MoodEvent, dt: f32, gain: f32) {
-        let mid = |a: usize| (w[a] + w[a + 1]) * 0.5;
-        let raw = [mid(12), mid(14), mid(6), mid(8), mid(10), w[0].min(w[1])];
+        use core::sync::atomic::Ordering::Relaxed;
+        let sane = |x: f32, fallback: f32, cap: f32| if x.is_finite() { x.clamp(0.0, cap) } else { fallback };
+        let gain = sane(gain, 1.0, 1.5);
+        let dt = sane(dt, 0.0, 0.1);
+        let ear_gain = gain * sane(f32::from_bits(NATIVE_MOOD_EAR_GAIN.load(Relaxed)), 1.0, 1.5);
+        let tail_gain = gain * sane(f32::from_bits(NATIVE_MOOD_TAIL_GAIN.load(Relaxed)), 1.0, 1.5);
+        let w = |a: usize| sane(w[a], 0.0, 1.0);
+        let mid = |a: usize| (w(a) + w(a + 1)) * 0.5;
+        let raw = [mid(12), mid(14), mid(6), mid(8), mid(10), w(0).min(w(1))];
         let to = |x: &mut f32, y: f32, up: f32, down: f32| *x += (y - *x) * (dt / if y > *x { up } else { down }).min(1.0);
         for i in 0..6 {
             let t = if i == 5 { 1.2 } else { 0.35 };
@@ -10659,7 +10725,8 @@ impl Feel {
         let [smile, frown, down, inup, outup, shut] = self.f;
         // where a resting face stays below and a clear one reaches 1: 10 minutes of the user's play (work/wingphys/moodana.py)
         // calm for a while: a happy spell of 4 to 7 s every 25 to 55 s; trouble ends it
-        let calm = NATIVE_MOOD_CHEER.load(core::sync::atomic::Ordering::Relaxed) && !ev.aim && !ev.hurt && ev.wanted == 0 && self.hurt <= 0.0 && self.angry < 0.3 && self.sad < 0.3 && self.sleep < 0.3;
+        let calm = NATIVE_MOOD_CHEER.load(core::sync::atomic::Ordering::Relaxed) && !ev.aim && !ev.hurt && ev.wanted == 0 && self.hurt <= 0.0 && self.angry < 0.3 && self.sad < 0.3 && self.sleep < 0.3
+            && down < 0.22 && frown < 0.14 && shut < 0.65;
         if !calm {
             self.cheer = self.cheer.max(15.0);
             self.cheer_t = 0.0;
@@ -10673,11 +10740,12 @@ impl Feel {
                 self.cheer_t = 4.0 + ((self.seed >> 4) & 255) as f32 / 255.0 * 3.0;
             }
         }
-        let happy = c01((smile - 0.06) / 0.20).max(if self.cheer_t > 0.0 { 0.75 } else { 0.0 });
+        let threat = if ev.aim || ev.hurt || self.hurt > 0.2 { 0.0 } else if ev.wanted > 0 { 0.35 } else { 1.0 };
+        let happy = c01((smile - 0.06) / 0.20).max(if self.cheer_t > 0.0 { 0.75 } else { 0.0 }) * threat;
         let angry = c01((down - 0.17) / 0.25 + (frown - 0.10) / 0.5) * c01((down - 0.10) / 0.08) * (1.0 - happy);
         let sad = c01(c01((frown - 0.05) / 0.25) * c01(inup / 0.1) + c01((inup - 0.6 * outup - 0.14) / 0.2)) * (1.0 - happy) * (1.0 - angry);
         let alert = c01((outup - 0.28) / 0.35) * (1.0 - angry);
-        to(&mut self.happy, happy, 0.35, 3.0);
+        to(&mut self.happy, happy, 0.35, if threat < 0.5 { 0.3 } else { 2.1 });
         to(&mut self.angry, angry, 0.3, 1.2);
         to(&mut self.sad, sad, 0.6, 1.5);
         to(&mut self.alert, alert, 0.2, 0.8);
@@ -10712,10 +10780,25 @@ impl Feel {
         }
         self.flick_t = (self.flick_t + dt / 0.2).min(1.0);
         let fl = 24.0 * spr_sin(self.flick_t * core::f32::consts::PI) * (1.0 - c01(back / 25.0)) * (1.0 - self.sleep);
-        let r = gain * 0.017_453_3;
+        let rad = 0.017_453_3;
         let (back, out) = (back.clamp(-20.0, 48.0), out.clamp(-10.0, 34.0));
-        let ear = |k: usize| [(back + if k == self.flick_ear { fl } else { 0.0 }) * r, out * r];
-        self.pose = MoodPose { ear: [ear(0), ear(1)], up: up.clamp(-20.0, 26.0) * r, wag: wag * r, phase: self.phase, firm: 1.0 + gain.min(1.0) * (2.2 * self.happy).max(1.2 * self.angry).max(0.8 * self.focus) };
+        let ear = |k: usize| [
+            ((back + if k == self.flick_ear { fl } else { 0.0 }) * ear_gain).clamp(-30.0, 60.0) * rad,
+            (out * ear_gain).clamp(-16.0, 42.0) * rad,
+        ];
+        let mix = |a: f32, b: f32| a + (b-a) * (dt / (dt + 0.10));
+        let wing = (9.0 * self.happy + 10.0 * self.alert - 10.0 * self.sad - 12.0 * hurt
+            - 7.0 * self.focus - 5.0 * self.sleep) * gain;
+        let mut e = [ear(0),ear(1)];
+        for i in 0..2 { for k in 0..2 { e[i][k] = mix(self.pose.ear[i][k], e[i][k]); } }
+        self.pose = MoodPose {
+            ear: e,
+            up: mix(self.pose.up, (up.clamp(-20.0,26.0) * tail_gain).clamp(-30.0,36.0) * rad),
+            wag: mix(self.pose.wag,(wag * tail_gain).clamp(0.0,80.0)*rad),
+            wing: mix(self.pose.wing,wing.clamp(-12.0,12.0)*rad),
+            phase:self.phase,
+            firm: mix(self.pose.firm,1.0 + tail_gain.min(1.0) * (2.2 * self.happy).max(1.2 * self.angry).max(0.8 * self.focus)),
+        };
     }
 }
 
@@ -10743,7 +10826,11 @@ fn game_mood(skel: usize, ped: &Ped<'_>, now: u64) {
         *MOOD_NOW.lock() = MOOD_REST;
         return;
     }
-    let w = FACE_W.lock().0;
+    let w = {
+        let fs = GAME_FACES.lock();
+        fs.iter().find(|f| f.skel == skel && f.last == now && f.good != 0 && now.saturating_sub(f.good) < 550)
+            .map(|f| f.w.map(|x| x * f.mix))
+    }.unwrap_or_else(|| FACE_W.lock().0);
     let mut g = GAME_MOODS.lock();
     let k = match g.iter().position(|m| m.skel == skel) {
         Some(k) => k,
@@ -11732,7 +11819,12 @@ impl SprCloth {
 
     /// Takes the skin's triangles (corners counted like `ClothPt::k`): from now on the light goes by how the skin really lies. `rim(k)`: a corner
     /// that is no cloth (where at rest, bones, springs); a triangle with an unknown one is left out. How many triangles and such corners it uses.
+    #[allow(dead_code)]
     fn skin(&mut self, tris: &[[u32; 3]], rim: &dyn Fn(u32) -> Option<([f32; 3], SprMix, SprMix)>) -> (usize, usize) {
+        // Compatibility entry point for the old standalone pose checker, which lacks authored frames.
+        self.skin_grouped(tris,rim,&|_|Some([0.0,0.0,1.0]))
+    }
+    fn skin_grouped(&mut self, tris: &[[u32; 3]], rim: &dyn Fn(u32) -> Option<([f32; 3], SprMix, SprMix)>, normal:&dyn Fn(u32)->Option<[f32;3]>) -> (usize, usize) {
         let mut cloth = alloc::vec![false; self.pts.iter().map(|p| p.k as usize + 1).max().unwrap_or(0)];
         for p in &self.pts {
             cloth[p.k as usize] = true;
@@ -11745,17 +11837,11 @@ impl SprCloth {
         far.dedup();
         let far: Vec<(u32, ([f32; 3], SprMix, SprMix))> = far.iter().filter_map(|&k| Some((k, rim(k)?))).collect();
         all.extend(far.iter().map(|x| (x.0, x.1 .0)));
-        // points at one spot are one place
-        let mut by: Vec<u32> = (0..all.len() as u32).collect();
-        let key = |i: u32| all[i as usize].1.map(|x| x.to_bits());
-        by.sort_unstable_by_key(|&i| (key(i), i));
-        let (mut at, mut places) = (alloc::vec![0u32; by.len()], Vec::new());
-        for (n, &i) in by.iter().enumerate() {
-            if n == 0 || key(i) != key(by[n - 1]) {
-                places.push(v43(all[i as usize].1));
-            }
-            at[i as usize] = places.len() as u32 - 1;
-        }
+        // Weld the geometric UV duplicates only when their authored normals also agree. Opposite
+        // membrane sides / hard edges need separate face accumulation, or their normals cancel.
+        let frames: Vec<_> = all.iter().map(|&(k,p)|(p,normal(k))).collect();
+        let (at, spots, _) = clothnorm212::groups(&frames);
+        let places: Vec<_> = spots.into_iter().map(v43).collect();
         if places.len() > 65_535 {
             return (0, 0);
         }
@@ -12604,6 +12690,8 @@ struct SpringSim {
     /// faces: points with face shapes (stream vertex, first record, records) and the records (shape, offset in stream units).
     face_v: Vec<(u32, u32, u32)>,
     face_r: Vec<(u8, [f32; 3])>,
+    /// Present and actually mapped on this part, not merely declared in a sidecar header.
+    speech_caps: u8,
 }
 
 impl SpringSim {
@@ -12721,7 +12809,7 @@ impl SpringSim {
         }
         let (nj, nr) = (fj.len(), fv.len());
         heavy.resize(nj, None);
-        let moods = mood_joints(&fj, &fk);
+        let moods = mood_joints(&fj, &fk, &names, cloth.is_none() && NATIVE_CLOTH_FILE.lock().is_none());
         let (na, nc) = (names.len(), fc.len());
         // this part's vertices: built stream position channel, checked against the file
         let n = b.vert_count as usize;
@@ -13038,7 +13126,7 @@ impl SpringSim {
             cols,
             pairs,
             anchor_hand: anchor_names.iter().map(|x| x.to_ascii_lowercase().ends_with("_hand")).collect(),
-            part_resets: 0, mirror: (0, 0, 0), fold: Vec::new(), fold_to: 0, rows: SprRows::default(), face_v, face_r,
+            part_resets: 0, mirror: (0, 0, 0), fold: Vec::new(), fold_to: 0, rows: SprRows::default(), speech_caps: face_speech_caps(&face_r), face_v, face_r,
             anchor_bone: alloc::vec![(0, 0); anchor_slot.len()],
             anchor_slot,
             anchor_id,
@@ -13136,7 +13224,13 @@ impl SpringSim {
             let j = self.verts.iter().find(|v| v.k == k).map_or(([255; 4], [0.0; 4]), |v| (v.j, v.w));
             Some((p, m, j))
         };
-        let (n, r) = c.skin(&tris, &rim);
+        // Raw GLB authored normals (dot products are invariant under the model-coordinate rotation).
+        // The same stream-to-original vertex index that sheet_init uses for UV/skin.
+        let normal = |k:u32| -> Option<[f32;3]> {
+            let id=*order.get(start.checked_add(k as usize)?)? as usize;
+            a.normals.get(id).copied()
+        };
+        let (n, r) = c.skin_grouped(&tris, &rim, &normal);
         crate::log!("springs comp[{}]: the light on the cloth goes by {n} triangles of the skin, {r} corners beside it", self.comp);
         self.cloth = Some(c);
         self
@@ -13229,7 +13323,7 @@ impl SpringSim {
         let jt = &self.joints[i];
         let (cur, prev) = (self.cur[i], self.prev[i]);
         // both what holds it and what pulls it down: the standing shape stays the same
-        let firm = if jt.mood.is_some() { self.mood_firm } else { 1.0 };
+        let firm = if jt.mood.is_some_and(|m| m.side == 0) { self.mood_firm } else { 1.0 };
         let g = h.grav * f32::from_bits(NATIVE_WEIGHT_PULL.load(core::sync::atomic::Ordering::Relaxed));
         let mut next = spr_add(cur, spr_mul(spr_sub(cur, prev), 1.0 - (jt.drag * dmul).clamp(0.0, 1.0)));
         next = spr_add(next, spr_mul(spr_mv(&par.m, self.moody(i, h.pull)), smul * SPR_STEP * firm));
@@ -13790,7 +13884,13 @@ impl NativePedMeshSwap {
         }
         GAME_JAW_DEG.store(f32::NAN.to_bits(), core::sync::atomic::Ordering::Relaxed);
         game_jaw(skel, &view, now);
-        game_face(skel, &view, now, self.parts.iter().any(|p| p.springs.as_ref().is_some_and(|s| !s.face_v.is_empty())));
+        let mut shapes = false;
+        let mut speech_caps = 0u8;
+        for s in self.parts.iter().filter_map(|p| p.springs.as_ref()) {
+            shapes |= !s.face_v.is_empty();
+            speech_caps |= s.speech_caps;
+        }
+        game_face(skel, &view, now, shapes, speech_caps & 7 == 7, speech_caps & 24 == 24);
         game_mood(skel, ped, now);
         for part in &mut self.parts {
             if let Some(sp) = part.springs.as_mut() {
@@ -15113,6 +15213,7 @@ fn hdpin_var(ent: usize) -> Result<(usize, u32, u8), String> {
 /// holds; it writes 1 again if the game changed it, and follows a moved component. Returns a line
 /// for the log when it did something, or failed (failures at most every 10 s).
 pub fn hd_pin_keep(ped: &Ped<'_>) -> Option<String> {
+    let _query_scope = NmqScope::enter(1);
     use core::sync::atomic::Ordering::Relaxed;
     if !NATIVE_HD_PIN.load(Relaxed) {
         return None;
@@ -15219,6 +15320,93 @@ static mut NMQ_NEXT: usize = 0;
 /// When each entry of NMQ_CACHE was asked for (ms).
 static mut NMQ_BORN: [u64; 64] = [0; 64];
 
+// Start maintenance early. A permutation spreads adjacent ring slots, not just all 64.
+fn nm_slot_ttl(keep: u64, slot: usize) -> u64 {
+    let spread = (keep / 4).min(1500);
+    let phase = ((slot % 64) * 37) % 64;
+    keep.saturating_sub(spread * phase as u64 / 63)
+}
+use core::sync::atomic::AtomicU64 as NmqCounter;
+// Full TTL is a hard upper limit for a cache answer, independent of the
+// one-per-tick maintenance budget. Zero retains the original tick-local mode.
+static NMQ_ENTRY_MAX_MS: NmqCounter = NmqCounter::new(0);
+#[inline]
+fn nm_cache_cutoff() -> Option<(u64, u64)> {
+    let cap = NMQ_ENTRY_MAX_MS.load(core::sync::atomic::Ordering::Relaxed);
+    (cap != 0).then(|| (viper_rt::sys::now_ms(), cap))
+}
+#[inline]
+fn nm_valid_hit(c: &[(usize, usize, u64); 64], born: &[u64; 64], p: usize,
+                cutoff: Option<(u64, u64)>) -> Option<(usize, usize, u64)> {
+    c.iter().copied().enumerate().find_map(|(i, e)| {
+        if e.1 == 0 || p < e.0 || p - e.0 >= e.1 { return None; }
+        if cutoff.is_some_and(|(now, cap)| now == 0 || born[i] == 0 ||
+            !now.checked_sub(born[i]).is_some_and(|age| age < cap)) {
+            NMQ_STALE_SKIPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+            return None;
+        }
+        Some(e)
+    })
+}
+static NMQ_SCOPE: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0);
+static NMQ_DETAIL: [[NmqCounter; 3]; 3] = [const { [const { NmqCounter::new(0) }; 3] }; 3];
+static NMQ_REASON: [NmqCounter; 4] = [const { NmqCounter::new(0) }; 4];
+static NMQ_EVICTIONS: NmqCounter = NmqCounter::new(0);
+static NMQ_STALE_SKIPS: NmqCounter = NmqCounter::new(0);
+static NMQ_FLUSHES: NmqCounter = NmqCounter::new(0);
+static NMQ_DETAIL_AT: NmqCounter = NmqCounter::new(0);
+
+struct NmqScope(Option<u32>);
+impl NmqScope {
+    fn enter(category: u32) -> Self {
+        use core::sync::atomic::Ordering::Relaxed;
+        let owner = NMQ_THREAD.load(Relaxed) == viper_rt::sys::thread_id();
+        Self(owner.then(|| NMQ_SCOPE.swap(category, Relaxed)))
+    }
+}
+impl Drop for NmqScope {
+    fn drop(&mut self) {
+        if let Some(old) = self.0 {
+            NMQ_SCOPE.store(old, core::sync::atomic::Ordering::Relaxed);
+        }
+    }
+}
+// Actual OS queries on the tick thread; not cache hits.
+// Categories: other, pin, moved. Reasons: miss, lock busy, uncached, fresh.
+fn nm_query_detail(us: u64, reason: usize) {
+    use core::sync::atomic::Ordering::Relaxed;
+    if NMQ_THREAD.load(Relaxed) != viper_rt::sys::thread_id() {
+        return;
+    }
+    let row = &NMQ_DETAIL[NMQ_SCOPE.load(Relaxed).min(2) as usize];
+    row[0].fetch_add(1, Relaxed);
+    row[1].fetch_add(us, Relaxed);
+    row[2].fetch_max(us, Relaxed);
+    NMQ_REASON[reason].fetch_add(1, Relaxed);
+}
+fn nm_query_detail_report() {
+    use core::sync::atomic::Ordering::Relaxed;
+    let now = viper_rt::sys::now_ms();
+    if now.saturating_sub(NMQ_DETAIL_AT.load(Relaxed)) < 5000 {
+        return;
+    }
+    NMQ_DETAIL_AT.store(now, Relaxed);
+    let stats: [[u64; 3]; 3] = core::array::from_fn(|i| core::array::from_fn(|j| NMQ_DETAIL[i][j].swap(0, Relaxed)));
+    let reason: [u64; 4] = core::array::from_fn(|i| NMQ_REASON[i].swap(0, Relaxed));
+    let evicted = NMQ_EVICTIONS.swap(0, Relaxed);
+    let flushed = NMQ_FLUSHES.swap(0, Relaxed);
+    let stale = NMQ_STALE_SKIPS.swap(0, Relaxed);
+    let [other, pin, moved] = stats;
+    if other[0] + pin[0] + moved[0] + evicted + flushed + stale == 0 {
+        return;
+    }
+    crate::log!("memory query detail (window; count/total/max ms): pin {}/{:.2}/{:.2}, moved {}/{:.2}/{:.2}, other {}/{:.2}/{:.2}; misses {} lock busy {} uncached {} fresh {}; expired {} full clears {} stale overlaps skipped {}",
+        pin[0], pin[1] as f64/1000.0, pin[2] as f64/1000.0,
+        moved[0], moved[1] as f64/1000.0, moved[2] as f64/1000.0,
+        other[0], other[1] as f64/1000.0, other[2] as f64/1000.0,
+        reason[0], reason[1], reason[2], reason[3], evicted, flushed, stale);
+}
+
 /// Called by the mod at the start of its tick: forget the regions of the previous tick, and
 /// cache only on this thread.
 pub fn nm_query_tick_start() {
@@ -15228,10 +15416,13 @@ pub fn nm_query_tick_start() {
         crate::log!("native_mesh: {qn} memory queries took {} ms since the last tick started", qus / 1000);
     }
     NMQ_THREAD.store(viper_rt::sys::thread_id(), Relaxed);
+    nm_query_detail_report();
     // With fast checks the cache only answers writability, and is kept 5 s.
     let now = viper_rt::sys::now_ms();
-    if NATIVE_FAST_CHECKS.load(Relaxed) {
-        let keep = if NATIVE_RPM_CHECKS.load(Relaxed) { 5000 } else { NATIVE_QUERY_CACHE_MS.load(Relaxed).min(10_000) };
+    let fast = NATIVE_FAST_CHECKS.load(Relaxed);
+    let keep = if !fast { 0 } else if NATIVE_RPM_CHECKS.load(Relaxed) { 5000 } else { NATIVE_QUERY_CACHE_MS.load(Relaxed).min(10_000) };
+    NMQ_ENTRY_MAX_MS.store(keep, Relaxed);
+    if fast {
         let gap = now.saturating_sub(NMQ_LAST_TICK_MS.swap(now, Relaxed)) > 250;
         if !gap && keep >= 1000 {
             if NMQ_LOCK.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
@@ -15239,9 +15430,10 @@ pub fn nm_query_tick_start() {
                 unsafe {
                     let c = &mut *core::ptr::addr_of_mut!(NMQ_CACHE);
                     let born = &*core::ptr::addr_of!(NMQ_BORN);
-                    let old = (0..c.len()).filter(|&i| c[i].1 != 0 && now.saturating_sub(born[i]) >= keep).min_by_key(|&i| born[i]);
+                    let old = (0..c.len()).filter(|&i| c[i].1 != 0 && now.saturating_sub(born[i]) >= nm_slot_ttl(keep, i)).min_by_key(|&i| born[i].saturating_add(nm_slot_ttl(keep, i)));
                     if let Some(i) = old {
                         c[i].1 = 0;
+                        NMQ_EVICTIONS.fetch_add(1, Relaxed);
                     }
                 }
                 NMQ_LOCK.store(false, Release);
@@ -15257,6 +15449,9 @@ pub fn nm_query_tick_start() {
         // SAFETY: guarded by NMQ_LOCK.
         unsafe {
             let c = &mut *core::ptr::addr_of_mut!(NMQ_CACHE);
+            if c.iter().any(|e| e.1 != 0) {
+                NMQ_FLUSHES.fetch_add(1, Relaxed);
+            }
             for e in c.iter_mut() {
                 e.1 = 0;
             }
@@ -15269,11 +15464,13 @@ pub fn nm_query_tick_start() {
 fn nm_query(p: usize) -> Option<viper_rt::sys::Region> {
     use core::sync::atomic::Ordering::*;
     let cache = NATIVE_QUERY_CACHE.load(Relaxed) && NMQ_THREAD.load(Relaxed) == viper_rt::sys::thread_id();
-    if cache && NMQ_LOCK.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
+    let locked = cache && NMQ_LOCK.compare_exchange(false, true, Acquire, Relaxed).is_ok();
+    if locked {
         // SAFETY: guarded by NMQ_LOCK.
         let hit = unsafe {
             let c = &*core::ptr::addr_of!(NMQ_CACHE);
-            c.iter().find(|e| e.1 != 0 && p >= e.0 && p - e.0 < e.1).copied()
+            let born = &*core::ptr::addr_of!(NMQ_BORN);
+            nm_valid_hit(c, born, p, nm_cache_cutoff())
         };
         NMQ_LOCK.store(false, Release);
         if let Some((base, size, pc)) = hit {
@@ -15282,8 +15479,10 @@ fn nm_query(p: usize) -> Option<viper_rt::sys::Region> {
     }
     let t0 = viper_rt::sys::now_us();
     let r = viper_rt::sys::query(p);
-    NMQ_US.fetch_add(viper_rt::sys::now_us().saturating_sub(t0), Relaxed);
+    let elapsed = viper_rt::sys::now_us().saturating_sub(t0);
+    NMQ_US.fetch_add(elapsed, Relaxed);
     NMQ_QUERIES.fetch_add(1, Relaxed);
+    nm_query_detail(elapsed, if !cache { 2 } else if !locked { 1 } else { 0 });
     if let (true, Some(r)) = (cache, r.as_ref()) {
         if r.size != 0 && r.base <= p && NMQ_LOCK.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
             // SAFETY: guarded by NMQ_LOCK.
@@ -15305,8 +15504,10 @@ pub fn nm_query_fresh(p: usize) -> Option<viper_rt::sys::Region> {
     use core::sync::atomic::Ordering::*;
     let t0 = viper_rt::sys::now_us();
     let r = viper_rt::sys::query(p);
-    NMQ_US.fetch_add(viper_rt::sys::now_us().saturating_sub(t0), Relaxed);
+    let elapsed = viper_rt::sys::now_us().saturating_sub(t0);
+    NMQ_US.fetch_add(elapsed, Relaxed);
     NMQ_QUERIES.fetch_add(1, Relaxed);
+    nm_query_detail(elapsed, 3);
     let cache = NATIVE_QUERY_CACHE.load(Relaxed) && NMQ_THREAD.load(Relaxed) == viper_rt::sys::thread_id();
     if let (true, Some(r)) = (cache, r.as_ref()) {
         if r.size != 0 && r.base <= p && NMQ_LOCK.compare_exchange(false, true, Acquire, Relaxed).is_ok() {
@@ -15344,8 +15545,10 @@ pub fn nm_known_readable(addr: usize, len: usize) -> bool {
     // SAFETY: guarded by NMQ_LOCK.
     unsafe {
         let c = &*core::ptr::addr_of!(NMQ_CACHE);
+        let born = &*core::ptr::addr_of!(NMQ_BORN);
+        let cutoff = nm_cache_cutoff();
         while p < end {
-            let hit = c.iter().find(|e| e.1 != 0 && p >= e.0 && p - e.0 < e.1).copied();
+            let hit = nm_valid_hit(c, born, p, cutoff);
             let ok = hit.filter(|&(base, size, pc)| viper_rt::sys::Region { base, size, committed: pc >> 32 != 0, protect: pc as u32 }.readable());
             let Some((base, size, _)) = ok else { break };
             p = base.saturating_add(size);
@@ -16012,11 +16215,14 @@ pub static NATIVE_FACE_GAZE: core::sync::atomic::AtomicU32 = core::sync::atomic:
 pub static NATIVE_FACES_FILE: viper_rt::sys::Mutex<Option<Vec<u8>>> = viper_rt::sys::Mutex::new(None);
 /// The game's jaw hinge of the character being ticked (degrees, f32 bits; NaN = not read).
 static GAME_JAW_DEG: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x7fc0_0000);
-const FACE_N: usize = 32;
+const FACE_N: usize = 35;
+/// Fraction of speech pose supplied by authored full-mouth shapes, when present.
+pub static NATIVE_VISEME_MIX: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(0x3e80_0000); // 0.25
+
 /// The shapes, in the order `face_shares` gives them.
 const FACE_CH: [&str; FACE_N] = [
     "BlinkL", "BlinkR", "WideL", "WideR", "SquintL", "SquintR", "BrowDownL", "BrowDownR", "BrowInUpL", "BrowInUpR", "BrowOutUpL", "BrowOutUpR", "SmileL", "SmileR", "FrownL", "FrownR",
-    "StretchL", "StretchR", "Pucker", "Funnel", "UpperUpL", "UpperUpR", "LowerDownL", "LowerDownR", "CheekL", "CheekR", "SneerL", "SneerR", "Closed", "Press", "MouthL", "MouthR",
+    "StretchL", "StretchR", "Pucker", "Funnel", "UpperUpL", "UpperUpR", "LowerDownL", "LowerDownR", "CheekL", "CheekR", "SneerL", "SneerR", "Closed", "Press", "MouthL", "MouthR", "VisOpen", "VisSpread", "VisRound",
 ];
 /// The shares of the character being ticked.
 struct FaceW([f32; FACE_N]);
@@ -16249,6 +16455,36 @@ fn mouth_open(deg: f32, gap: f32, base: f32) -> f32 {
     talk.max(wide)
 }
 
+// viseme helpers begin
+#[inline]
+fn face_speech_caps(rec: &[(u8, [f32; 3])]) -> u8 {
+    rec.iter().fold(0, |bits, (ch, d)| {
+        if !d.iter().any(|x| x.is_finite() && *x != 0.0) { return bits; }
+        bits | match *ch { 0 => 8, 1 => 16, v @ 32..=34 => 1 << (v - 32), _ => 0 }
+    })
+}
+/// Trust a missed face frame briefly, not an entire stale vowel. Existing slower fade is kept for the eyes.
+fn speech_fresh(age_ms: u64) -> f32 {
+    1.0 - c01(age_ms.saturating_sub(50) as f32 / 100.0)
+}
+/// Split a bounded fraction of one mouth pose across three complete authored shapes. No audio,
+/// guessed consonant/tongue pose, alternate skeleton reads or per-tick heap allocation.
+fn speech_mix(open_deg: f32, gap: f32, spread: f32, round: f32, dial: f32) -> (f32, [f32; 3]) {
+    if ![open_deg, gap, spread, round, dial].iter().all(|x| x.is_finite()) {
+        return (0.0, [0.0; 3]);
+    }
+    let opening = c01(open_deg / 25.0);
+    // Straight-to-rest lip closures and held silence should not leave a grin or puckered muzzle.
+    let engage = c01((gap - 0.7) / 2.5) * c01(open_deg / 2.5);
+    let replace = c01(dial) * engage;
+    let round = c01(round);
+    let spread = c01(spread) * (1.0 - round);
+    let normal = (1.0 - round - spread).max(0.0);
+    // A spread/rounded shape can be more expressive than an undifferentiated open shape, but
+    // neither can add a second jaw. Every pose is scaled by the calibrated opening envelope.
+    (replace, [replace * opening * normal, replace * opening * spread, replace * opening * round])
+}
+// viseme helpers end
 struct GameFace {
     skel: usize,
     total: usize,
@@ -16297,7 +16533,7 @@ fn face_find(skel: usize) -> Option<(usize, Vec<u32>, Vec<i16>)> {
 }
 
 /// Sets the shares for the character being ticked, and puts the game's lids, gaze and lip gap in place of the made-up ones.
-fn game_face(skel: usize, view: &crate::facial::SkeletonBufferView, now: u64, shapes: bool) {
+fn game_face(skel: usize, view: &crate::facial::SkeletonBufferView, now: u64, shapes: bool, has_visemes: bool, paired_lids: bool) {
     use core::sync::atomic::Ordering::Relaxed;
     let mut fw = FACE_W.lock();
     fw.0 = [0.0; FACE_N];
@@ -16322,7 +16558,7 @@ fn game_face(skel: usize, view: &crate::facial::SkeletonBufferView, now: u64, sh
     };
     let f = &mut g[k];
     let dt = (now.saturating_sub(f.last) as f32 / 1000.0).min(0.25);
-    let fresh = now.saturating_sub(f.last) > 500 || f.good == 0;
+    let fresh = f.good == 0 || now.saturating_sub(f.good) > 500;
     f.last = now;
     let Some(set) = &f.set else { return };
     let got = face_chain(&set.par, &set.need, &|i| {
@@ -16363,14 +16599,36 @@ fn game_face(skel: usize, view: &crate::facial::SkeletonBufferView, now: u64, sh
         let was = f32::from_bits(s.load(Relaxed));
         s.store((was + (v - was) * mix).to_bits(), Relaxed);
     };
-    blend(&BLINK_W, 0.0);
+    // A speech-only VRChat avatar may have valid mouth poses but no facial lid targets.
+    // Keep its existing spring blink (if present); never apply a partial lid plus that blink.
+    if paired_lids {
+        blend(&BLINK_W, 0.0);
+    } else {
+        fw.0[0] = 0.0;
+        fw.0[1] = 0.0;
+    }
     let eye = f32::from_bits(NATIVE_FACE_GAZE.load(Relaxed));
     blend(&EYE_YAW, (f.gaze[0] * eye).clamp(-13.0, 13.0) * 0.017_453_3);
     blend(&EYE_PITCH, (f.gaze[1] * eye).clamp(-10.0, 10.0) * 0.017_453_3);
     let deg = f32::from_bits(GAME_JAW_DEG.load(Relaxed));
-    if deg.is_finite() {
-        let open = (mouth_open(deg, f.gap, f.held) * f32::from_bits(NATIVE_FACE_MOUTH.load(Relaxed))).clamp(0.0, 25.0);
-        blend(&JAW_RAD, open * 0.017_453_3);
+    // A valid lip gap does not require the auxiliary hinge to be readable. Never let an
+    // old face sample dominate the existing fallback jaw when the facial bones disappear.
+    if f.good != 0 && mix > 0.0 {
+        let confidence = speech_fresh(now.saturating_sub(f.good));
+        let strength = f32::from_bits(NATIVE_FACE_MOUTH.load(Relaxed));
+        let strength = if strength.is_finite() { strength.clamp(0.0, 3.0) } else { 1.0 };
+        let open = (mouth_open(deg, f.gap, f.held) * strength).clamp(0.0, 25.0);
+        let (replace, vis) = if has_visemes {
+            speech_mix(open, f.gap, f.w[16].max(f.w[17]) / 0.7, f.w[18] + f.w[19], f32::from_bits(NATIVE_VISEME_MIX.load(Relaxed)))
+        } else { (0.0, [0.0; 3]) };
+        // Expression gains and jaw gain remain separately adjustable. A complete pose is
+        // traded against the same share of legacy lip/jaw motion; brows, eyes and cheeks
+        // are untouched. Keep the mood input (smile/frown) intact for the appendage solver.
+        for i in 16..24 { fw.0[i] *= 1.0 - replace * confidence; }
+        for i in 0..3 { fw.0[32+i] = vis[i] * mix * confidence; }
+        let was = f32::from_bits(JAW_RAD.load(Relaxed));
+        let to = open * (1.0 - replace) * 0.017_453_3;
+        JAW_RAD.store((was + (to - was) * (mix * confidence)).to_bits(), Relaxed);
     }
     let t = now.saturating_sub(f.since);
     if t >= 60_000 {
@@ -17955,4 +18213,53 @@ fn nm_copy(addr: usize, out: &mut [u8]) -> bool {
     let rpm: Rpm = unsafe { core::mem::transmute(f) };
     let mut got = 0usize;
     unsafe { rpm(-1, addr as *const u8, out.as_mut_ptr(), out.len(), &mut got) != 0 && got == out.len() }
+}
+
+mod clothnorm212 {
+// Stand-In generic authored cloth normal groups. Install-time only, no game pointers.
+use alloc::vec::Vec;
+type V = [f32;3];
+pub const MIN_DOT_SQUARED: f32 = 0.998001; // cos^2(~2.56 degrees), retain hard splits
+const MAX_CLASSES_PER_EXACT_POSITION: usize = 32;
+fn same(a:Option<V>,b:Option<V>)->bool {
+    let (Some(a),Some(b))=(a,b) else{return false};
+    let norm=|v:V|v[0]*v[0]+v[1]*v[1]+v[2]*v[2];
+    let (x,y)=(norm(a),norm(b));
+    if !(0.25..=4.0).contains(&x) || !(0.25..=4.0).contains(&y) {return false;}
+    let dot=a[0]*b[0]+a[1]*b[1]+a[2]*b[2];
+    dot>0.0 && dot*dot>=MIN_DOT_SQUARED*x*y
+}
+/// Separate *lighting* groups. Actual GLB geometry, skin influences, topology and simulation nodes
+/// remain unchanged. Exact-position UV duplicates weld if their authored normals agree. Comparing
+/// to the first representative avoids transitive chains that could join opposite material sides.
+/// Missing/malformed normal: keep its corner separate. More than 32 classes at one position:
+/// preserve remaining corners as separate (bounded adversarial install cost).
+pub fn groups(corners:&[(V,Option<V>)])->(Vec<u32>,Vec<V>,usize) {
+    let mut order:Vec<usize>=(0..corners.len()).collect();
+    let key=|i:usize|corners[i].0.map(|x|x.to_bits());
+    order.sort_unstable_by_key(|&i|(key(i),i));
+    let mut assigned=alloc::vec![0u32;corners.len()];
+    let mut places=Vec::<V>::new();
+    let mut reps:Vec<(Option<V>,u32)>=Vec::new();
+    let mut prev=None;
+    let mut unique=0usize;
+    for id in order {
+        let p=key(id);
+        if prev!=Some(p) {
+            reps.clear();prev=Some(p);unique+=1;
+        }
+        let n=corners[id].1;
+        let same=if reps.len()<MAX_CLASSES_PER_EXACT_POSITION {reps.iter().find(|(k,_)|same(n,*k)).map(|(_,g)|*g)} else {None};
+        let g=if let Some(g)=same{g}else{
+            let g=places.len() as u32;places.push(corners[id].0);
+            if reps.len()<MAX_CLASSES_PER_EXACT_POSITION {reps.push((n,g));}
+            g
+        };
+        assigned[id]=g;
+    }
+    let splits=places.len().saturating_sub(unique);
+    (assigned,places,splits)
+}
+
+
 }

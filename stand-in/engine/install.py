@@ -149,27 +149,18 @@ class Installer:
         """What the avatar mod wrote about this character's avatar the last time the game ran. Only reads.
         on = it was put on, refused = the mod kept the original (cost: how badly it didn't fit), waiting = loaded but never put
         on, other = that session used another file, old = the game hasn't run since the install, none = no log."""
-        s, p = self.status().get(target), os.path.join(self.mods, MODLOG)
-        if not s or not os.path.isfile(p):
+        import diagnostics
+        statuses = self.status()
+        s, p = statuses.get(target), os.path.join(self.mods, MODLOG)
+        d = diagnostics.read_session(p, {t: v["file"] for t, v in statuses.items()}) if s else None
+        if not d:
             return dict(what="none", log=p)
-        r = dict(what="other", log=p, at=os.path.getmtime(p), file=s["file"])
-        if os.path.getmtime(p) < os.path.getmtime(self.toml):
+        r = dict(what="other", log=p, at=d["checked_until"], file=s["file"])
+        if d["checked_until"] < os.path.getmtime(self.toml):
             return dict(r, what="old")
-        stem, mine = os.path.splitext(s["file"])[0].lower(), False
-        with open(p, encoding="utf8", errors="replace") as f:
-            for line in f:
-                low = line.lower()
-                m = re.search(r"bytes from .*[\\/](.+?)_springs\.bin", low)
-                if m:
-                    mine = m[1] == stem  # what follows is about this avatar
-                elif f"'{stem}." in low and "built into the character's own mesh" in low:
-                    r["what"] = "on"
-                elif mine and "swap refused" in low:
-                    c = re.search(r"worst cost ([\d.]+)", low)
-                    r.update(what="refused", cost=float(c[1]) if c else None)
-                    continue
-                if stem in low and r["what"] == "other":
-                    r["what"] = "waiting"
+        status = d["characters"][target]["status"]
+        if not d["incomplete"]:
+            r["what"] = {"on":"on", "refused":"refused", "waiting":"waiting", "attempt":"waiting"}.get(status, "other")
         return r
 
     def status(self):

@@ -13,6 +13,7 @@ import struct
 import numpy as np
 
 from rig import top4, unit
+from expression_poses import MOUTH
 
 ANCHOR_SHARE_MIN = 0.01  # a swing only makes sense on points the game moves with the chain's own body joint
 CHANNELS = 64
@@ -102,7 +103,10 @@ def faces(a, out, log, gain=1.0):
         d = d if name.startswith("Blink") else d * gain
         size = np.linalg.norm(d, axis=1)
         d = np.where((size > 0.00015)[:, None], d, 0)
-        if size.max() < 0.0004 or any(np.abs(x - d).max() < 2e-4 for _, x in keep):
+        # An authored OH can be identical to the fallback Funnel. New runtimes blend
+        # full poses as alternatives, so that is a valid alias, not a duplicate.
+        if not np.isfinite(size).all() or size.max() < 0.0004 or any(
+                (name in MOUTH) == (other in MOUTH) and np.abs(x - d).max() < 2e-4 for other, x in keep):
             continue
         far = size.max()
         keep.append((name, d * min(1.0, 0.115 / far)))
@@ -110,6 +114,13 @@ def faces(a, out, log, gain=1.0):
         return 0
     keep = keep[:CHANNELS]
     mv = np.array([np.abs(d).sum(1) > 0 for _, d in keep])
+    if any(name in MOUTH for name,_ in keep):
+        # An incomplete or very large new set must never suppress the working baseline expression file.
+        if not all(any(name == k for name,_ in keep) for k in MOUTH) or mv.sum() > 400000 or mv.any(0).sum() > 60000:
+            log("face file: incomplete or over-budget optional vowel shapes; keeping the original mouth and face motion")
+            keep = [pair for pair in keep if pair[0] not in MOUTH]
+            if not keep: return 0
+            mv = np.array([np.abs(d).sum(1) > 0 for _, d in keep])
     pts, rec, n = bytearray(), bytearray(), 0
     for i in np.nonzero(mv.any(0))[0]:
         ch = np.nonzero(mv[:, i])[0]
@@ -121,7 +132,8 @@ def faces(a, out, log, gain=1.0):
     if v > 60000 or n > 400000:
         log(f"face file: {v} points and {n} moves are more than the mod takes; left out")
         return 0
-    open(out, "wb").write(struct.pack("<4s5I", b"MFAC", 1, len(a.P), len(keep), v, n) + b"".join(c.encode().ljust(12, b"\0") for c, _ in keep) + pts + rec)
+    with open(out, "wb") as f:
+        f.write(struct.pack("<4s5I", b"MFAC", 1, len(a.P), len(keep), v, n) + b"".join(c.encode().ljust(12, b"\0") for c, _ in keep) + pts + rec)
     log(f"face file: {len(keep)} movements on {v} points: {', '.join(c for c, _ in keep)}")
     return len(keep)
 

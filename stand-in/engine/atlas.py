@@ -302,6 +302,27 @@ def layout(groups, keep_quarter, S):
         g["size"] //= 2
 
 
+def normal_rgb8(sampled, material_scale, strength):
+    """Encode the tangent normal. BC5 uses XY; the game reconstructs positive Z.
+
+    100% is the existing authored (and safely limited) bump, 50% is half of THAT
+    XY deflection, including on strong source materials. Never change another channel.
+    """
+    t = sampled[..., :3].astype(np.float32, copy=True) * 2 - 1
+    xy = t[..., :2]
+    def limit():
+        length = np.sqrt((xy ** 2).sum(-1, keepdims=True))
+        xy[:] *= np.minimum(1, 0.98 / np.maximum(length, 1e-6))
+    xy *= float(material_scale)
+    limit()
+    if strength != 1.0:
+        xy *= float(strength)
+        if strength > 1.0:
+            limit()
+    t[..., 2] = np.sqrt(np.maximum(0, 1 - (xy ** 2).sum(-1)))
+    return np.rint((t + 1) / 2 * 255).astype(np.uint8)
+
+
 def build(v, obj, ids, mats, pics, out, opts, shine, target, eye_mid, on_head, log, warn):
     """on_head: which points follow the head at all (see Sheet)."""
     me = obj.data
@@ -423,12 +444,8 @@ def build(v, obj, ids, mats, pics, out, opts, shine, target, eye_mid, on_head, l
         q = S // 1024
         surf[r0 // q:(r0 + size + q - 1) // q, x // q:(x + size + q - 1) // q, :2] = SHINE.get(g["shine"], SHINE["normal"])
         if m["normal"] and strength > 0:
-            t = sample(pics.get(m["normal"]["image"]), g["box"], small, m["normal"]["wrap"], False) * 2 - 1
-            t[..., :2] *= strength * float(m["normal_scale"])
-            ln = np.sqrt((t[..., :2] ** 2).sum(-1, keepdims=True))
-            t[..., :2] *= np.minimum(1, 0.98 / np.maximum(ln, 1e-6))
-            t[..., 2] = np.sqrt(np.maximum(0, 1 - (t[..., :2] ** 2).sum(-1)))
-            nrm[r2:r2 + s2, x2:x2 + s2, :3] = np.rint(pad((t + 1) / 2, sp) * 255)
+            src = sample(pics.get(m["normal"]["image"]), g["box"], small, m["normal"]["wrap"], False)
+            nrm[r2:r2 + s2, x2:x2 + s2, :3] = pad(normal_rgb8(src, m["normal_scale"], strength), sp)
             has_normal.append(g["names"][0])
         log(f"sheet: {', '.join(dict.fromkeys(g['names']))}: {size} px at ({x},{y}), {g['share'] * 100:.0f}% of the surface"
             + (f", area {tuple(round(b, 2) for b in g['box'])}" if g["box"] != (0, 0, 1, 1) else ""))
@@ -476,7 +493,7 @@ def build(v, obj, ids, mats, pics, out, opts, shine, target, eye_mid, on_head, l
     me.materials.clear()
     me.materials.append(mt)
     me.polygons.foreach_set("material_index", np.zeros(n, np.int32))
-    return dict(materials=len(gl), glow=has_glow, glow_share=round(lit_total / total, 4), normals=len(has_normal), smooth_skin=grain_off, size=S)
+    return dict(materials=len(gl), glow=has_glow, glow_share=round(lit_total / total, 4), normals=len(has_normal), normal_strength=strength, smooth_skin=grain_off, size=S)
 
 
 def pack(out, log):
@@ -508,4 +525,4 @@ def pack(out, log):
 
 def json_key(m):
     t = lambda x: None if not x else (x["image"], tuple(x["offset"]), tuple(x["scale"]), x["rotation"], tuple(x["wrap"]), x["uv"])
-    return (t(m["base"]), tuple(round(float(c), 3) for c in m["factor"]), t(m["glow"]), t(m["normal"]), m["alpha"] != "OPAQUE", m.get("glow_pick"), tuple(round(float(c), 3) for c in m["glow_factor"]))
+    return (t(m["base"]), tuple(round(float(c), 3) for c in m["factor"]), t(m["glow"]), t(m["normal"]), float(m["normal_scale"]) if m["normal"] else None, m["alpha"] != "OPAQUE", m.get("glow_pick"), tuple(round(float(c), 3) for c in m["glow_factor"]))

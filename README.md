@@ -4,7 +4,7 @@ Play GTA VI with your own avatar as Jason or Lucia. Stand-In turns a VRM file in
 
 It's made for humanoid avatars of any kind, furry ones above all, the way people have them for VRChat.
 
-![Stand-In with a test doll, converted and ready to install](docs/standin.png)
+![Avatar Studio with a synthetic test model](docs/standin.png)
 
 **[Download the newest version](../../releases/latest)** (the file called `Stand-In-….zip`), unpack it, and open **Setup guide.html**. It has every step with pictures.
 

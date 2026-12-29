@@ -12,7 +12,7 @@ from install import InstallError, sha
 from updates import number
 
 NAME = "viper_model_replacement.dll"
-MARKS = {"detail": b"full detail", "waist": b"waist:", "fingers": b"MHND", "face": b"MFAC", "weight": b"MWGT", "cloth": b"MCLO", "twist": b"forearms turn", "portrait": b"portraits:", "hips": b"pointed at the pelvis", "chest": b" near and far (bone", "first": b"the head stays (goes under"}
+MARKS = {"detail": b"full detail", "waist": b"waist:", "fingers": b"MHND", "face": b"MFAC", "weight": b"MWGT", "cloth": b"MCLO", "twist": b"forearms turn", "portrait": b"portraits:", "hips": b"pointed at the pelvis", "chest": b" near and far (bone", "first": b"the head stays (goes under", "status212": b"SI_DIAG target="}
 WORDS = {"first": "a clear view in first person", "hips": "hips and a tail that keep their size in a crouch", "chest": "a chest that keeps its width on Jason", "fingers": "moving fingers", "face": "facial expressions", "weight": "heavy tails and wings", "cloth": "wing skin that hangs", "twist": "forearms that turn with the hand", "portrait": "the picture at the character switch"}
 FILES = {"fingers": "model_hands.bin", "face": "model_faces.bin", "weight": "model_weight.bin", "cloth": "model_cloth.bin", "portrait": "model_portrait.tex"}
 

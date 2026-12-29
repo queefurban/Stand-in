@@ -1,4 +1,5 @@
 import { Stage } from '/ui/stage.js';
+import { EditHistory, equalEdit } from '/ui/edit-history.js';
 
 const $ = (s) => document.querySelector(s);
 const params = new URLSearchParams(location.search);
@@ -10,8 +11,170 @@ const num = (n) => n.toLocaleString('en-US');
 let S = { avatars: [], job: {}, game: {} }; // everything the program knows
 let A = null; // the avatar that is open
 let show = 'source';
+let openNumber = 0, loadNumber = 0, shownAvatar = null, authoredNormals = false;
+let frameQueued = false, dirtySaveId = null, webglAvailable = true;
+const onAvatar = (id) => A?.id === id;
+let poseAvailable = { tail: false, ears: false };
 let picked = null;
 let pieces = {}; // part -> [{ seed, triangles }] of the open avatar
+
+// Editor undo is scoped to one avatar and this open session. It cannot undo installs,
+// conversions, game settings, binary source changes, or camera/playback navigation.
+const editHistory = new EditHistory();
+let historyBusy=false,rangeGesture=null,rangeSerial=0;
+const historyFields=['name','target','hidden','cut','detail','shine','glows','chains','options'];
+
+function historyPatch(changed) {
+  const p={};
+  const clamp=(v,a,b)=>Math.max(a,Math.min(b,+v));
+  for(const k of historyFields) if(Object.prototype.hasOwnProperty.call(changed,k)) {
+    const v=changed[k];if(v===undefined)continue;
+    switch(k) {
+      case 'name': if(typeof v==='string'&&v.trim())p.name=v.trim().slice(0,80);break;
+      case 'hidden':p.hidden=[...new Set(v)].sort();break;
+      case 'cut':p.cut=Object.fromEntries(Object.entries(v).filter(([,x])=>x?.length)
+        .map(([id,x])=>[id,[...new Set(x.map(Number))].sort((a,b)=>a-b).slice(0,500)]));break;
+      case 'detail':p.detail=Object.fromEntries(Object.entries(v).map(([i,x])=>[i,clamp(x,.25,4)]).filter(([,x])=>Math.abs(x-1)>1e-3));break;
+      case 'shine':p.shine=Object.fromEntries(Object.entries(v).filter(([,x])=>x!=='normal'));break;
+      case 'chains':p.chains=Object.fromEntries(Object.entries(v).map(([i,x])=>{
+        const y={};if(x.as)y.as=x.as;if(x.soft&&Math.abs(x.soft-1)>1e-3)y.soft=clamp(x.soft,.25,4);
+        return [i,y];
+      }).filter(([,x])=>Object.keys(x).length));break;
+      case 'glows':p.glows=Object.fromEntries(Object.entries(v).flatMap(([i,x])=>{
+        if(!x||!['file','off','all','color'].includes(x.how))return [];
+        const y={how:x.how,power:Number.isFinite(x.power)?clamp(x.power,.05,1):1};
+        if(x.how==='color') {
+          y.colors=(x.colors||[]).filter(c=>typeof c==='string'&&/^#[0-9a-f]{6}$/i.test(c)).map(c=>c.toLowerCase()).slice(0,6);
+          if(!y.colors.length)return [];
+          y.range=Number.isFinite(x.range)?clamp(x.range,.05,1):.35;
+        }
+        return [[i,y]];
+      }));break;
+      case 'options':p.options=Object.fromEntries(Object.entries(v).map(([i,x])=>[i,typeof x==='number'&&S.ranges?.[i]?clamp(x,...S.ranges[i]):x]));break;
+      default:p[k]=structuredClone(v);
+    }
+  }
+  return p;
+}
+function historySnapshot(a=A) { return a?historyPatch({name:a.name,...a.settings}):{}; }
+function historyRebase(force=false) {
+  if(A)editHistory.rebase(A.id,historySnapshot(),force);
+  drawHistoryButtons();
+}
+function historyUsable() {
+  return !!A&&!historyBusy&&$('#busy')?.hidden!==false&&!S.job?.on&&!Array.from(document.querySelectorAll('dialog[open]')).length;
+}
+function drawHistoryButtons() {
+  const ok=historyUsable();
+  for(const kind of ['undo','redo']) {
+    const b=$('#'+kind+'Edit');if(!b)continue;
+    const entry=ok&&editHistory.peek(A.id,kind);
+    const shortcut=kind==='undo'?'Ctrl+Z':'Ctrl+Y / Ctrl+Shift+Z';
+    b.disabled=!entry;
+    b.title=entry?(kind==='undo'?'Undo ':'Redo ')+entry.label+' ('+shortcut+')':kind==='undo'?'Undo editor edits only ('+shortcut+')':'Redo editor edits only ('+shortcut+')';
+  }
+}
+function recordEdit(change,meta={}) {
+  if(!A||meta.noHistory)return;
+  editHistory.record(A.id,historyPatch(change),meta,historySnapshot());
+  drawHistoryButtons();
+}
+function pointerRange(key) { if(A)rangeGesture={id:A.id,key,token:++rangeSerial}; }
+function finishRange() { rangeGesture=null; }
+function rangeMeta(key,label) {
+  const g=rangeGesture;
+  return g&&g.id===A?.id&&g.key===key?{group:'pointer:'+g.token,pointer:true,label}:{group:'keyboard:'+key,label};
+}
+function bindRangeHistory(input,key) {
+  input.onpointerdown=()=>pointerRange(typeof key==='function'?key():key);
+  input.onpointerup=()=>{const g=rangeGesture;setTimeout(()=>{if(rangeGesture===g)finishRange();},0);};
+  input.onpointercancel=finishRange;
+  return input;
+}
+addEventListener('pointerup',()=>{const g=rangeGesture;setTimeout(()=>{if(rangeGesture===g)finishRange();},0);},true);
+addEventListener('pointercancel',finishRange,true);
+function recordExpressionLevel(preset,before,after,meta) {
+  const key='expression:'+preset;
+  const seed={...historySnapshot(),[key]:before};
+  editHistory.record(A.id,{[key]:after},meta,seed);drawHistoryButtons();
+}
+function historyTextField(el) {
+  return !!(el?.isContentEditable||el?.closest?.('[contenteditable]:not([contenteditable="false"])')||
+    el?.tagName==='TEXTAREA'||(el?.tagName==='INPUT'&&['text','search','password','email','number','tel','url'].includes(el.type)));
+}
+function historyShortcut(e) {
+  if(e.defaultPrevented||e.isComposing||e.altKey||!(e.ctrlKey||e.metaKey)||historyTextField(e.target))return;
+  const key=e.key.toLowerCase(),direction=key==='z'?(e.shiftKey?'redo':'undo'):key==='y'&&!e.shiftKey?'redo':null;
+  if(!direction||!historyUsable()||!editHistory.peek(A.id,direction))return;
+  e.preventDefault();void performHistory(direction);
+}
+addEventListener('keydown',historyShortcut,true);
+for(const kind of ['undo','redo']) { const b=$('#'+kind+'Edit');if(b)b.onclick=()=>void performHistory(kind); }
+
+async function historyPieces(id,cut,revision,opening) {
+  const result={};
+  for(const [part,seeds] of Object.entries(cut))for(const seed of seeds) {
+    const r=await call('/api/avatar/'+id+'/piece',{part,triangle:seed});
+    if(!onAvatar(id)||openNumber!==opening||editHistory.revision(id)!==revision)return null;
+    (result[part] ||= []).push({seed,triangles:r.triangles});
+  }
+  return result;
+}
+function replaceLocalField(k,v) {
+  if(k==='name'){A.name=v;return;}
+  const current=A.settings[k];
+  if(current&&v&&typeof current==='object'&&!Array.isArray(current)&&!Array.isArray(v)) {
+    for(const old of Object.keys(current))delete current[old];Object.assign(current,structuredClone(v));
+  } else A.settings[k]=structuredClone(v);
+}
+async function performHistory(direction) {
+  if(!historyUsable())return;
+  const id=A.id,entry=editHistory.peek(id,direction);if(!entry)return;
+  const patch=structuredClone(entry[direction==='undo'?'before':'after']);
+  const revision=editHistory.revision(id),opening=openNumber;
+  let revived=null;
+  historyBusy=true;finishRange();drawHistoryButtons();
+  try {
+    if(patch.cut!==undefined) {
+      revived=await historyPieces(id,patch.cut,revision,opening);
+      if(!revived||!onAvatar(id)||openNumber!==opening||editHistory.revision(id)!==revision)return;
+    }
+    if(!onAvatar(id)||openNumber!==opening||editHistory.revision(id)!==revision)return;
+    const action=editHistory.move(id,direction);if(!action)return;
+    const old=historySnapshot(), persisted=historyPatch(action.patch), focus=document.activeElement;
+    const focusKey=focus?.closest?.('[data-k]')?.dataset?.k;
+    for(const [k,v] of Object.entries(persisted))replaceLocalField(k,v);
+    if(revived)pieces=revived;
+    let expressionChanged=false;
+    for(const [k,v] of Object.entries(action.patch))if(k.startsWith('expression:')){
+      const preset=k.slice('expression:'.length);expressionLevels.set(id+'/'+preset,structuredClone(v));
+      stopExpressionPlayback();expressionPreset=preset;expressionAvatar=id;
+      const panel=$('#expressionStudio');if(panel)panel.open=true;
+      expressionChanged=true;
+    }
+    const keys=Object.keys(persisted), opts=keys.includes('options')?Object.keys(A.settings.options).filter(k=>!equalEdit(old.options?.[k],A.settings.options[k])):[];
+    const sourceChange=expressionChanged||keys.some(k=>['hidden','cut','shine','glows'].includes(k))||
+      opts.some(k=>k==='normal_strength'||k==='glow'||(k==='tail_angle'&&poseAvailable.tail)||(k==='ear_angle'&&poseAvailable.ears));
+    if(Object.keys(persisted).length)void save(persisted,{noHistory:true});
+    if(show==='build'&&sourceChange){show='source';unpick();void load(true);}
+    else if(show==='build'&&keys.includes('target'))void load(true);
+    else if(show==='source') {
+      if(keys.includes('hidden')||keys.includes('cut')) {stage.hidden=new Set(A.settings.hidden);stage.cut=cuts();stage.apply();unpick();}
+      if(keys.includes('shine'))for(const m of new Set([...Object.keys(old.shine||{}),...Object.keys(A.settings.shine)]))stage.shine(+m,A.settings.shine[m]||'normal');
+      if(keys.includes('glows'))for(const m of new Set([...Object.keys(old.glows||{}),...Object.keys(A.settings.glows)]))stage.glow(+m,A.settings.glows[m]||null);
+      for(const k of opts)previewOption(k,A.settings.options[k]);
+      if(keys.includes('chains'))applyDraftPose();
+      if(expressionChanged||keys.includes('hidden')||keys.includes('cut'))syncExpressions(true);
+    }
+    drawPanel();
+    if(keys.includes('name'))drawLibrary();
+    if(focusKey)document.querySelector('[data-k="'+focusKey+'"] input[type="range"]')?.focus({preventScroll:true});
+    queuePortrait();
+    toast((direction==='undo'?'Undid ':'Redid ')+action.label+'.');
+  } catch(e){toast(e.message||'Could not update edit history.',true);}
+  finally{historyBusy=false;drawHistoryButtons();}
+}
+
 
 // ---------------------------------------------------------------- talking to the local program
 async function call(path, body, raw) {
@@ -21,7 +184,7 @@ async function call(path, body, raw) {
   if (!r.ok) throw new Error(d.error || 'That didn\'t work.');
   return d;
 }
-const file = (p) => `/files/${A.id}/${p}?t=${encodeURIComponent(T)}&v=${Date.now()}`;
+const file = (p, version = Date.now()) => `/files/${A.id}/${p}?t=${encodeURIComponent(T)}&v=${encodeURIComponent(version)}`;
 const make = (tag, props = {}, ...kids) => { const e = Object.assign(document.createElement(tag), props); e.append(...kids.filter((k) => k != null)); return e; };
 let toastTimer;
 function toast(text, bad = false) {
@@ -32,7 +195,7 @@ function toast(text, bad = false) {
   toastTimer = setTimeout(() => { t.className = t.className.replace('on', ''); }, bad ? 9000 : 4500);
 }
 const guard = (f) => async (...a) => { try { await f(...a); } catch (e) { toast(e.message, true); busy(null); } };
-function busy(text) { $('#busy').hidden = !text; $('#busy span').textContent = text || ''; }
+function busy(text) { $('#busy').hidden = !text; $('#busy span').textContent = text || ''; drawHistoryButtons(); }
 function ask(title, text, yes) {
   const d = $('#ask');
   d.querySelector('h2').textContent = title;
@@ -49,8 +212,113 @@ try {
   stage = new Stage($('#view'), guard(onPick));
 } catch {
   toast('This window can\'t draw 3D here. Converting and installing still work.', true);
-  stage = { show: async () => true, clear() {}, set() {}, apply() {}, light() {}, mark() {}, picture: async () => {}, glow() {}, snapshot: async () => null, hidden: new Set(), cut: {} };
+  webglAvailable = false;
+  stage = { poseDraft: () => ({ tail: false, ears: false }), shine() {}, portraitFrame: () => false, hasNormalMaps: () => false, show: async () => true, clear() {}, set() {}, apply() {}, light() {}, mark() {}, picture: async () => {}, normalStrength() {}, glow() {}, snapshot: async () => null, hidden: new Set(), cut: {} };
 }
+
+// Expression audition is temporary and isolated by avatar + sample. No library/game writes.
+const expressionLevels = new Map();
+const expressionChannels = ['face','mouth','ears','tail','wings'];
+let expressionAvatar = null, expressionPreset = 'neutral', expressionPlaying = false;
+function stopExpressionPlayback() { expressionPlaying = false; stage.setExpressionPlaying?.(false); }
+function expressionInfo() { return A.swing_from ? {...A.info, chains:[]} : A.info; }
+function expressionValues() {
+  const key = A.id + '/' + expressionPreset;
+  if (!expressionLevels.has(key)) expressionLevels.set(key, {face:1,mouth:1,ears:1,tail:1,wings:1});
+  return expressionLevels.get(key);
+}
+function faceSampleLabel(cap, preset) {
+  if (!cap?.byPreset?.[preset]?.face) return 'No mapped face shape for this sample.';
+  return ({
+    clip: 'Uses the matching authored Unity face gesture.',
+    components: 'Combines the avatar’s authored face shapes for this sample.',
+    authored: 'Uses the authored face pose.'
+  })[cap.faceKinds?.[preset]] || 'Uses mapped source face shapes.';
+}
+function syncExpressions(apply = false) {
+  const panel = $('#expressionStudio');
+  if (!panel?.querySelectorAll || !A) return;
+  if (expressionAvatar !== A.id) { stopExpressionPlayback(); expressionPreset='neutral'; expressionAvatar=A.id; }
+  const source = show==='source', ready = webglAvailable && shownAvatar===A.id && source;
+  const cap = ready && stage.expressionCapabilities?.(expressionInfo(), A.settings.chains, A.settings.options);
+  if (cap && !cap.presets?.[expressionPreset]) { stopExpressionPlayback(); expressionPreset='neutral'; }
+  const chosen=panel.open ? expressionPreset : 'neutral';
+  if (chosen==='neutral' || !ready) stopExpressionPlayback();
+  if (ready && apply) {
+    stage.expressionDraft?.(chosen,expressionValues(),expressionInfo(),A.settings.chains,A.settings.options);
+    stage.setExpressionPlaying?.(expressionPlaying);
+  }
+  const by = cap?.byPreset?.[chosen] || {};
+  const choices=Array.from(panel.querySelectorAll('[data-expression]'));
+  for (const b of choices) {
+    const key=b.dataset.expression;
+    b.disabled=!ready || !cap?.presets?.[key];
+    b.setAttribute('aria-pressed', String(key===chosen));
+    b.title=b.disabled ? 'No mapped source pose for this sample' : ['neutral','talk'].includes(key) ? '' : faceSampleLabel(cap,key);
+  }
+  const active = expressionChannels.filter(k=>by[k] && cap?.channels?.[k]);
+  for (const row of panel.querySelectorAll('[data-expression-row]')) {
+    const k=row.dataset.expressionRow, input=row.querySelector('input'), output=row.querySelector('output');
+    const n=Math.round(100*expressionValues()[k]);
+    row.hidden=!active.includes(k); input.disabled=row.hidden;
+    input.value=String(n); input.setAttribute('aria-valuetext',n+' percent'); output.value=n+'%';
+  }
+  $('#expressionLevels').hidden=!active.length;
+  $('#expressionReset').disabled=!active.length || active.every(k=>expressionValues()[k]===1);
+  $('#expressionSource').hidden=source || !webglAvailable;
+  $('#expressionFullView').disabled=!ready || typeof stage.fullAvatarView!=='function';
+  const play=$('#expressionPlayback');
+  const canPlay=ready && active.some(k=>expressionValues()[k]>0) && chosen!=='neutral' && typeof stage.setExpressionPlaying==='function';
+  const playing=canPlay && !!stage.isExpressionPlaying?.();
+  play.disabled=!canPlay;
+  play.textContent=playing ? 'Pause motion' : 'Play motion';
+  play.title=playing ? 'Pause the expression at the current pose' : 'Loop the selected expression in the source preview';
+  const nodes=Number.isInteger(cap?.tailJoints) && active.includes('tail') ? cap.tailJoints : 0;
+  const tailLabel=nodes>1 ? ' Mapped '+nodes+'-joint tail preview.' : nodes===1 ? ' Mapped one-joint tail preview.' : '';
+  const text=!webglAvailable ? '3D preview is unavailable in this window.' : !source ? 'Last conversion is a frozen model. Expression samples use the original rig.' : !ready ? 'Loading the avatar…' :
+    !cap?.available ? 'No supported expression shapes or movable emotion chains were found on this source.' :
+    chosen==='neutral' ? 'At rest. Choose an available sample; 100% is its original strength.' :
+    chosen==='talk' ? (playing ? 'Looping' : 'Paused on') + ' the mouth shapes available on this avatar. This is a silent sample, not game dialogue.' :
+    faceSampleLabel(cap,chosen) + ' ' + (active.some(k=>['ears','tail','wings'].includes(k)) ? 'Appendage motion is a sample on mapped bones, not game physics.' : 'Tune its strength below.') + tailLabel + (playing ? ' Playing.' : ' Paused.');
+  if ($('#expressionStatus').textContent!==text) $('#expressionStatus').textContent=text;
+  const missing=ready && cap?.available && !cap.channels?.wings ? 'Wings: no independently mapped emotion motion on this rig.' : '';
+  $('#expressionMissing').textContent=missing; $('#expressionMissing').hidden=!missing;
+}
+function bindExpressions() {
+  const panel=$('#expressionStudio'); if (!panel?.querySelectorAll) return;
+  panel.ontoggle=()=>{if(!panel.open) stopExpressionPlayback(); syncExpressions(true);queuePortrait();};
+  for (const b of panel.querySelectorAll('[data-expression]')) b.onclick=()=>{
+    if (b.disabled || !A || shownAvatar!==A.id || show!=='source') return;
+    editHistory.barrier(A.id); finishRange(); expressionPreset=b.dataset.expression; expressionPlaying=expressionPreset!=='neutral'; syncExpressions(true); queuePortrait();
+  };
+  for (const input of panel.querySelectorAll('[data-expression-level]')) {
+    bindRangeHistory(input,()=> 'expression:'+expressionPreset+':'+input.dataset.expressionLevel);
+    input.oninput=()=>{
+    if (input.disabled || !A || shownAvatar!==A.id || show!=='source') return;
+    const n=Number(input.value); if(!Number.isFinite(n)) return;
+    const before=structuredClone(expressionValues()),k=input.dataset.expressionLevel;
+    expressionValues()[k]=Math.max(0,Math.min(1.5,n/100));
+    recordExpressionLevel(expressionPreset,before,structuredClone(expressionValues()),rangeMeta('expression:'+expressionPreset+':'+k,expressionPreset+' '+k+' intensity'));
+    syncExpressions(true); queuePortrait();
+  };}
+  $('#expressionReset').onclick=()=>{ if (!A || shownAvatar!==A.id || show!=='source') return;
+    const before=structuredClone(expressionValues());stopExpressionPlayback(); expressionLevels.delete(A.id+'/'+expressionPreset);
+    recordExpressionLevel(expressionPreset,before,structuredClone(expressionValues()),{label:expressionPreset+' expression levels reset'});
+    syncExpressions(true); queuePortrait(); };
+  $('#expressionFullView').onclick=()=>{
+    if(!A || shownAvatar!==A.id || show!=='source' || !webglAvailable) return;
+    if(!stage.fullAvatarView?.()) toast('The full avatar view could not be fitted. Try Reset view.');
+    queuePortrait();
+  };
+  $('#expressionPlayback').onclick=()=>{
+    if(!A || shownAvatar!==A.id || show!=='source' || $('#expressionPlayback').disabled) return;
+    expressionPlaying=!stage.isExpressionPlaying?.();
+    stage.setExpressionPlaying?.(expressionPlaying);
+    syncExpressions();queuePortrait();
+  };
+  $('#expressionSource').onclick=guard(async()=>{if (!A || show==='source' || !webglAvailable) return; show='source'; unpick(); await load(true);});
+}
+bindExpressions();
 
 // ---------------------------------------------------------------- the library
 function drawLibrary() {
@@ -102,12 +370,24 @@ const add = guard(async (f) => {
 
 // ---------------------------------------------------------------- one avatar
 async function open(id) {
+  stopExpressionPlayback();
+  const mine = ++openNumber;
+  finishRange(); busy('Opening');
+  await flushEdits();
+  if (mine !== openNumber) return;
   waiting.clear();
-  maps = [];
+  slotFor = null; maps = [];
   pickGlow(false);
   busy('Opening');
   unpick();
-  A = await call(`/api/avatar/${id}`);
+  const next = await call(`/api/avatar/${id}`);
+  if (mine !== openNumber) return;
+  ++loadNumber;
+  A = next;
+  historyRebase();
+  shownAvatar = null; poseAvailable = { tail: false, ears: false };
+  authoredNormals = false;
+  stage.set('authoredNormals', false);
   pieces = {};
   $('#empty').hidden = true;
   $('#panel').hidden = $('#tools').hidden = false;
@@ -116,22 +396,32 @@ async function open(id) {
   drawPanel();
   drawLibrary();
   for (const [part, seeds] of Object.entries(A.settings.cut)) {
-    for (const s of seeds) (pieces[part] ||= []).push({ seed: s, triangles: (await call(`/api/avatar/${id}/piece`, { part, triangle: s })).triangles });
+    for (const s of seeds) {
+      const result = await call(`/api/avatar/${id}/piece`, { part, triangle: s });
+      if (mine !== openNumber) return;
+      (pieces[part] ||= []).push({ seed: s, triangles: result.triangles });
+    }
   }
   await load();
 }
 
 async function load(keepView = false) {
   if (!A) return;
-  try { await loadModel(keepView); } catch (e) {
+  const mine = ++loadNumber;
+  stopExpressionPlayback();
+  shownAvatar = null;
+  syncExpressions();
+  try { await loadModel(keepView, mine); } catch (e) {
+    if (mine !== loadNumber) return;
     console.error(e);
     stage.clear();
+    syncExpressions(); tools();
     toast('This model can\'t be shown here, but it can still be converted.', true);
     busy(null);
   }
 }
 
-async function loadModel(keepView) {
+async function loadModel(keepView, mine) {
   const id = A.id, t = A.settings.target, b = A.builds[t];
   if (show === 'build' && !b) show = 'source';
   busy('Loading the model');
@@ -139,33 +429,139 @@ async function loadModel(keepView) {
   stage.hidden = new Set(A.settings.hidden);
   stage.cut = cuts();
   if (show === 'source') {
-    if (!await stage.show(file('preview.glb'), { kind: 'source', keepView })) return;
-    for (const [m, slots] of Object.entries(A.textures)) for (const [slot, f] of Object.entries(slots)) await stage.picture(+m, slot, file(`textures/${f}`));
+    if (!await stage.show(file('preview.glb'), { kind: 'source', normalStrength: A.settings.options.normal_strength, keepView })) return;
+    if (!onAvatar(id) || mine !== loadNumber) return;
+    for (const [m, slots] of Object.entries(A.textures)) for (const [slot, f] of Object.entries(slots)) {
+      if (!onAvatar(id) || mine !== loadNumber) return;
+      await stage.picture(+m, slot, file(`textures/${f}`));
+    }
+    if (!onAvatar(id) || mine !== loadNumber) return;
+    stage.hidden = new Set(A.settings.hidden); stage.cut = cuts(); stage.apply();
+    stage.normalStrength(A.settings.options.normal_strength);
+    applyDraftPose();
+    stage.set('authoredNormals', authoredNormals);
+    stage.set('glow', A.settings.options.glow !== false);
+    for (const [m, v] of Object.entries(A.settings.shine)) stage.shine(+m, v);
     for (const [m, g] of Object.entries(A.settings.glows)) stage.glow(+m, g);
     const entry = S.avatars.find((x) => x.id === id);
     if (entry && !entry.thumb) {
       const pic = await stage.snapshot();
-      if (pic && A.id === id) { await call(`/api/avatar/${id}/thumb`, pic, true); entry.thumb = true; drawLibrary(); }
+      if (pic && onAvatar(id) && mine === loadNumber) { await call(`/api/avatar/${id}/thumb`, pic, true); entry.thumb = true; drawLibrary(); }
     }
   } else {
     const sheets = {};
+    if (b.pictures.includes('model_s.tex')) sheets.surface = file(`build/${t}/model_s.tex`);
     if (b.pictures.includes('sheet_n.png')) sheets.normal = file(`build/${t}/sheet_n.png`);
     if (b.pictures.includes('sheet_e.png')) sheets.glow = file(`build/${t}/sheet_e.png`);
     if (!await stage.show(file(`build/${t}/model.glb`), { kind: 'build', sheets, keepView })) return;
   }
+  if (!onAvatar(id) || mine !== loadNumber) return;
+  shownAvatar = id;
+  syncExpressions(true);
+  tools(); queuePortrait();
   busy(null);
+}
+
+// A drag is an edit to the source, never to the frozen converted mesh.
+// Switch views only on an actual supported edit, preserving the comparison camera.
+function liveEdit(apply) {
+  if (show !== 'source') { show = 'source'; unpick(); void load(true); }
+  else apply();
+  queuePortrait();
+}
+function applyDraftPose() {
+  // A borrowed spring map can have a different node layout. The converter owns that case.
+  poseAvailable = stage.poseDraft?.(A.swing_from ? [] : A.info.chains, A.settings.chains, A.settings.options) || { tail: false, ears: false };
+  if (shownAvatar === A.id) syncExpressions(true);
+  for (const k of ['tail_angle','ear_angle']) for (const row of document.querySelectorAll(`[data-k="${k}"]`)) {
+    const mode = scopeOf(k); row.dataset.preview = mode;
+    const label = row.querySelector('.preview-scope'); if (label) label.textContent = scopeText[mode];
+  }
+}
+function compareNormals(on) {
+  authoredNormals = !!on;
+  stage.set('authoredNormals', authoredNormals);
+  updateCompare();
+  queuePortrait();
+}
+function updateCompare() {
+  const b = $('#compareNormals');
+  if (!b || !A) return;
+  const enabled = show === 'source' && webglAvailable && shownAvatar === A.id && stage.hasNormalMaps?.();
+  if (!enabled && authoredNormals) { authoredNormals = false; stage.set('authoredNormals', false); }
+  b.disabled = !enabled;
+  const row = document.querySelector('[data-k="normal_strength"]'), label = row?.querySelector('.preview-scope');
+  if (row && label && A.info?.found) {
+    const mapped = show === 'source' && webglAvailable && shownAvatar === A.id ? enabled : !!(A.info.found.normals || Object.values(A.textures).some(t => t.normal));
+    row.dataset.preview = mapped ? 'live' : 'no-map';
+    label.textContent = mapped ? scopeText.live : 'No visible source normal map to preview';
+  }
+  b.setAttribute('aria-pressed', authoredNormals);
+  b.textContent = authoredNormals ? 'Showing 100% · return to my strength' : 'Compare with 100% normals';
+}
+function queuePortrait() {
+  if (frameQueued || !webglAvailable || typeof requestAnimationFrame !== 'function') return;
+  frameQueued = true;
+  requestAnimationFrame(() => {
+    frameQueued = false;
+    const c = $('#portraitLive'), msg = $('#portraitLiveNote');
+    if (!A || !c || !c.closest('details')?.open || $('#advanced').hidden) return;
+    const ok = shownAvatar === A.id && stage.portraitFrame(c, A.settings.options);
+    c.hidden = !ok;
+    if (msg) msg.textContent = ok ? 'Live framing estimate. The saved picture uses the converted mesh.' : 'Live framing needs a loaded 3D model.';
+  });
 }
 
 const cuts = () => Object.fromEntries(Object.entries(pieces).filter(([, l]) => l.length).map(([p, l]) => [p, new Set(l.flatMap((x) => x.triangles))]));
 
-let saving = Promise.resolve();
-function save(change) {
-  // one after another, so a slow answer never overwrites a newer one
-  saving = saving.then(async () => { const a = await call(`/api/avatar/${A.id}/settings`, change); if (A.id === a.id) { A = a; drawFooter(); } }).catch((e) => toast(e.message, true));
+let saving = Promise.resolve(), pending = null, slow, editNumber = 0;
+function enqueue(edit) {
+  saving = saving.then(async () => {
+    const a = await call(`/api/avatar/${edit.id}/settings`, edit.value);
+    if (onAvatar(a.id) && edit.seq === editNumber) {
+      // Update only fields this save owns; slider callbacks keep their objects, and
+      // an older settings response cannot overwrite a just-uploaded picture.
+      for (const k of Object.keys(edit.value)) {
+        if (k === 'name') { A.name = a.name; continue; }
+        if (!(k in a.settings)) continue;
+        const local = A.settings[k], value = a.settings[k];
+        if (local && value && typeof local === 'object' && !Array.isArray(local)) {
+          for (const old of Object.keys(local)) delete local[old];
+          Object.assign(local, value);
+        } else A.settings[k] = value;
+      }
+      A.builds = a.builds;
+      editHistory.reconcile(a.id,historyPatch(Object.fromEntries(Object.keys(edit.value).map(k=>[k,k==='name'?a.name:a.settings[k]]))));
+      dirtySaveId = null; drawFooter();
+    }
+    return true;
+  }).catch((e) => { toast(e.message, true); return false; });
   return saving;
 }
-let slow;
-const saveSoon = (change) => { clearTimeout(slow); slow = setTimeout(() => save(change()), 350); };
+function flushEdits() {
+  clearTimeout(slow);
+  if (pending) { const edit = pending; pending = null; enqueue(edit); }
+  return saving;
+}
+function save(change,meta={}) {
+  recordEdit(change,meta);
+  markEdit();
+  flushEdits();
+  return enqueue({ id: A.id, value: structuredClone(change), seq: ++editNumber });
+}
+function markEdit() {
+  if (dirtySaveId !== A.id) { dirtySaveId = A.id; drawFooter(); }
+}
+function saveSoon(change,meta={}) {
+  markEdit();
+  // Snapshot the ID and values while this avatar is open, not when the timer fires.
+  if (pending && pending.id !== A.id) flushEdits();
+  const patch = structuredClone(change());
+  recordEdit(patch,meta);
+  pending = { id: A.id, value: { ...pending?.value, ...patch }, seq: ++editNumber };
+  clearTimeout(slow);
+  slow = setTimeout(flushEdits, 350);
+}
 
 // The front page has what most people need. Everything else waits behind "Advanced settings".
 function drawMode() {
@@ -178,7 +574,7 @@ function drawMode() {
 async function setAdvanced(v) {
   S.advanced = v;
   drawMode();
-  if (A) { drawParts(); drawFooter(); }
+  if (A) { drawParts(); drawFooter(); queuePortrait(); }
   await call('/api/config', { advanced: v });
 }
 const list = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)}` : l[0] || '');
@@ -197,7 +593,13 @@ function drawPanel() {
     o.face && f.face?.length > 3 && 'face', o.eyes && f.eyes === 2 && 'eyes', o.jaw && f.jaw !== 'none' && 'mouth'].filter(Boolean);
   const not = [f.eyes !== 2 && 'moving eyes', !f.blink && 'blinking', f.jaw === 'none' && 'a moving mouth'].filter(Boolean);
   $('#moves').textContent = (moves.length ? `Will move: ${list(moves)}. ` : '') + (not.length ? `The file has nothing for ${list(not)}.` : '');
-  $('#notes').replaceChildren(...i.notes.map((n) => make('p', { textContent: n })));
+  const pf = i.preflight, warnings = Array.isArray(pf?.warnings) ? pf.warnings : null;
+  const notes = [...new Set([...(i.notes || []), ...(warnings || [])])];
+  const title = warnings ? make('strong', { textContent: 'VRM preflight: ' + (warnings.length ? warnings.length + ' warning(s)' : 'No input warnings') }) : null;
+  const details = pf?.info;
+  const stats = details && [details.vertices, details.images, details.binary_bytes].every(Number.isSafeInteger)
+    ? make('p', { textContent: details.vertices.toLocaleString() + ' vertices across mesh parts, ' + details.images + ' image(s), ' + (details.binary_bytes / 1048576).toFixed(1) + ' MiB of binary data.' }) : null;
+  $('#notes').replaceChildren(...[title, stats, ...notes.map((n) => make('p', { textContent: n }))].filter(Boolean));
   drawParts();
   drawMats();
   drawOpts();
@@ -209,17 +611,17 @@ function drawPanel() {
 }
 
 function drawParts() {
-  const s = A.settings;
+  const s = A.settings,id=A.id;
   $('#parts').replaceChildren(...A.info.parts.map((p) => {
     const off = s.hidden.includes(p.id), li = make('li', { className: off ? 'off' : '' });
     const c = make('input', { type: 'checkbox', checked: !off });
     c.onchange = () => {
+      if(!onAvatar(id))return;
       s.hidden = c.checked ? s.hidden.filter((x) => x !== p.id) : [...s.hidden, p.id];
       if (s.hidden.length === A.info.parts.length) { s.hidden = s.hidden.filter((x) => x !== p.id); toast('At least one part has to stay.', true); }
-      stage.hidden = new Set(s.hidden);
-      stage.apply();
+      liveEdit(() => { stage.hidden = new Set(s.hidden); stage.apply(); syncExpressions(true); });
       drawParts();
-      save({ hidden: s.hidden });
+      save({ hidden: s.hidden },{label:'part visibility'});
     };
     const title = p.material_name && p.material_name !== p.name ? `${p.name}, ${p.material_name}` : p.name;
     li.append(make('label', { title }, c, make('span', { className: 't', textContent: title }), make('span', { className: 'n', textContent: num(p.tris) })));
@@ -229,13 +631,15 @@ function drawParts() {
       const out = make('span', { textContent: word(v) });
       const r = make('input', { type: 'range', min: -2, max: 2, step: 0.25, value: Math.log2(v) });
       r.setAttribute('aria-label', `Detail of ${title}`);
-      r.oninput = () => { const x = 2 ** +r.value; out.textContent = word(x); s.detail[p.id] = x; saveSoon(() => ({ detail: s.detail })); };
-      li.append(make('div', { className: 'd' }, 'Detail', r, out));
+      bindRangeHistory(r,'detail:'+p.id);
+      r.oninput = () => { if(!onAvatar(id))return;const x = 2 ** +r.value; out.textContent = word(x); s.detail[p.id] = x; saveSoon(() => ({ detail: s.detail }),rangeMeta('detail:'+p.id,'part detail')); };
+      r.onchange=()=>flushEdits();
+      li.append(make('div', { className: 'd' }, 'Detail', r, out), scopeLabel('convert'));
     }
     const n = (pieces[p.id] || []).length || (s.cut[p.id] || []).length;
     if (n && !off) {
       const b = make('button', { className: 'plain', textContent: 'Show again' });
-      b.onclick = () => { delete pieces[p.id]; saveCut(); };
+      b.onclick = () => { if(!onAvatar(id))return;delete pieces[p.id]; saveCut(); };
       li.append(make('div', { className: 'cut' }, `${n} ${n === 1 ? 'piece' : 'pieces'} hidden`, b));
     }
     li.onpointerenter = () => stage.light(p.id);
@@ -245,10 +649,9 @@ function drawParts() {
 }
 function saveCut() {
   A.settings.cut = Object.fromEntries(Object.entries(pieces).filter(([, l]) => l.length).map(([p, l]) => [p, l.map((x) => x.seed)]));
-  stage.cut = cuts();
-  stage.apply();
+  liveEdit(() => { stage.cut = cuts(); stage.apply(); });
   drawParts();
-  save({ cut: A.settings.cut });
+  save({ cut: A.settings.cut },{label:'hidden mesh pieces'});
 }
 
 // ---------------------------------------------------------------- what glows
@@ -256,11 +659,11 @@ let glowPicking = false;
 const matName = (i) => A.info.materials.find((m) => m.index === +i)?.name || 'Material';
 const inInfo = (i) => A.info.materials.find((m) => m.index === +i) || {};
 const glowsBySelf = (i) => !!(A.textures[i]?.glow || inInfo(i).glow), inFile = (i) => glowsBySelf(i) || !!inInfo(i).glow_map;
-function setGlow(i, g, later) {
+function setGlow(i, g, later,meta={label:'material glow'}) {
   if (g) A.settings.glows[i] = g; else delete A.settings.glows[i];
-  if (show === 'source') stage.glow(+i, g || null);
+  liveEdit(() => stage.glow(+i, g || null));
   const send = () => ({ glows: A.settings.glows });
-  if (later) saveSoon(send); else { clearTimeout(slow); save(send()); }
+  if (later) saveSoon(send,meta); else save(send(),meta);
 }
 function setNight(on) { const b = document.querySelector('[data-tool="night"]'); if (on && b.getAttribute('aria-pressed') !== 'true') b.click(); }
 function pickGlow(on) {
@@ -271,28 +674,30 @@ function pickGlow(on) {
 }
 function drawGlow() {
   drawMaps();
-  const g = A.settings.glows, ids = A.info.materials.map((m) => m.index).filter((i) => g[i] || inFile(i) || waiting.has(i));
+  const avatarId=A.id,g = A.settings.glows, ids = A.info.materials.map((m) => m.index).filter((i) => g[i] || inFile(i) || waiting.has(i));
   $('#glowText').textContent = ids.some((i) => inFile(i) && !glowsBySelf(i) && !g[i]) ? 'This VRM has an emission map that is switched off. To use it, choose "Emission map in the file".' : ids.some((i) => !waiting.has(i)) ? 'Night shows it best.' : 'This VRM has no emission map in it, exports often lose it. Add the map here, or click a marking on the avatar and everything in that colour glows.';
   $('#glows').replaceChildren(...ids.map((i) => {
     const s = g[i] || { how: glowsBySelf(i) ? 'file' : 'off', power: 1 }, words = [inFile(i) && ['file', A.textures[i]?.glow ? 'Your emission map' : inInfo(i).glow_map ? 'Emission map in the file' : 'As in the file'], s.colors && ['color', 'Only these colours'], ['off', inFile(i) || s.how !== 'off' ? 'No glow' : 'No map yet'], ['all', 'All of it']].filter(Boolean);
     const how = make('select', {}, ...words.map(([v, t]) => make('option', { value: v, textContent: t, selected: s.how === v })));
     how.setAttribute('aria-label', `How ${matName(i)} glows`);
-    how.onchange = () => { if (how.value === 'all' && !(s.how === 'all')) s.power = Math.min(s.power, 0.4); setGlow(i, how.value === 'off' && !glowsBySelf(i) ? null : { ...s, how: how.value }); if (how.value !== 'off') setNight(true); drawGlow(); };
+    how.onchange = () => { if(!onAvatar(avatarId))return;if (how.value === 'all' && !(s.how === 'all')) s.power = Math.min(s.power, 0.4); setGlow(i, how.value === 'off' && !glowsBySelf(i) ? null : { ...s, how: how.value }); if (how.value !== 'off') setNight(true); drawGlow(); };
     const slider = (k, name, lo) => {
       const r = make('input', { type: 'range', min: lo, max: 1, step: 0.05, value: s[k] }), out = make('output', { textContent: pct(s[k]) });
       r.setAttribute('aria-label', `${name} of ${matName(i)}`);
-      r.oninput = () => { s[k] = +r.value; out.textContent = pct(s[k]); setGlow(i, { ...s }, true); };
+      bindRangeHistory(r,'glow:'+i+':'+k);
+      r.oninput = () => { if(!onAvatar(avatarId))return;s[k] = +r.value; out.textContent = pct(s[k]); setGlow(i, { ...s }, true,rangeMeta('glow:'+i+':'+k,'glow '+name)); };
+      r.onchange=()=>flushEdits();
       return make('label', {}, make('span', { textContent: name }), r, out);
     };
     const dots = s.how === 'color' ? make('div', { className: 'dots' }, ...s.colors.map((c) => {
       const b = make('button', { title: 'Take this colour off again' });
       b.setAttribute('aria-label', `Take the colour ${c} off again`);
       b.style.background = c;
-      b.onclick = () => { const left = s.colors.filter((x) => x !== c); setGlow(i, left.length ? { ...s, colors: left } : null); drawGlow(); };
+      b.onclick = () => { if(!onAvatar(avatarId))return;const left = s.colors.filter((x) => x !== c); setGlow(i, left.length ? { ...s, colors: left } : null); drawGlow(); };
       return b;
     })) : null;
     const own = !!A.textures[i]?.glow, pic = make('button', { className: 'plain', textContent: own ? 'Take my emission map off' : inInfo(i).glow_map ? 'Use another emission map' : 'Add emission map', title: 'Black, with only the glowing places painted in. In Unity it is the Emission Map, often called …_Emission.png.' });
-    pic.onclick = guard(async () => { if (own) await dropPicture(i, 'glow'); else { slotFor = [i, 'glow']; $('#pickTex').click(); } });
+    pic.onclick = guard(async () => { if (own) await dropPicture(i, 'glow'); else { slotFor = [A.id, i, 'glow']; $('#pickTex').click(); } });
     return make('li', {}, make('div', { className: 'm' }, make('span', { textContent: matName(i), title: matName(i) }), dots, how), pic, s.how === 'off' ? null : slider('power', 'Brightness', 0.05), s.how === 'color' ? slider('range', 'Similar colours', 0.05) : null);
   }));
   const rest = A.info.materials.filter((m) => !ids.includes(m.index));
@@ -321,7 +726,7 @@ function drawMaps() {
 }
 $('#glowMap').onclick = () => $('#pickMap').click();
 $('#pickMap').onchange = (e) => { maps.push(...[...e.target.files].map((file) => ({ file, mat: matFor(file.name) }))); e.target.value = ''; drawMaps(); };
-$('#glowAdd').onchange = (e) => { if (!e.target.value) return; const i = +e.target.value; waiting.add(i); drawGlow(); slotFor = [i, 'glow']; $('#pickTex').click(); };
+$('#glowAdd').onchange = (e) => { if (!e.target.value) return; const i = +e.target.value; waiting.add(i); drawGlow(); slotFor = [A.id, i, 'glow']; $('#pickTex').click(); };
 $('#glowPick').onclick = guard(async () => {
   if (!glowPicking && show !== 'source') { show = 'source'; unpick(); await load(true); }
   pickGlow(!glowPicking);
@@ -338,27 +743,60 @@ function glowAt(p) {
 
 const SHINE = [['matte', 'Matte'], ['normal', 'Normal shine'], ['satin', 'Satin'], ['shiny', 'Shiny'], ['wet', 'Wet']];
 const SLOTS = { color: 'Colour', normal: 'Normal', glow: 'Glow' };
+const scopeText = {
+  live: 'Live on the original mesh',
+  portrait: 'Live portrait framing',
+  convert: 'See after Convert',
+  game: 'Motion or shading: check in the game',
+  file: 'File size and loading, not a visual change'
+};
+const conversionOptions = new Set('detail_level sheet hide_covered arms legs shoulders hand_fit palm thumb tail_angle ear_angle wing_spread wing_back wing_size'.split(' '));
+function scopeOf(k) {
+  if (k === 'normal_strength' || k === 'glow' || (k === 'tail_angle' && poseAvailable.tail) || (k === 'ear_angle' && poseAvailable.ears)) return 'live';
+  if (k.startsWith('portrait_')) return 'portrait';
+  if (k === 'packed') return 'file';
+  return conversionOptions.has(k) ? 'convert' : 'game';
+}
+function scopeLabel(mode) { return make('small', { className: 'preview-scope', textContent: scopeText[mode] }); }
 let slotFor = null;
+// Texture changes share the settings write queue. A picker opened for one avatar
+// cannot submit to another, nor can a late response swap the selected avatar.
+async function changeTexture(id, m, slot, data) {
+  await flushEdits();
+  if (!onAvatar(id)) return false;
+  const task = saving.then(() => call(`/api/avatar/${id}/texture?material=${m}&slot=${slot}`, data, true));
+  saving = task.then(() => true, () => false);
+  const result = await task;
+  editHistory.forget(id);
+  if (!onAvatar(id)) return false;
+  A.textures = result.textures; A.builds = result.builds;
+  historyRebase(true);
+  return true;
+}
 async function dropPicture(m, slot) {
-  A = await call(`/api/avatar/${A.id}/texture?material=${m}&slot=${slot}`, '', true);
-  if (slot === 'glow' && A.settings.glows[m]?.how === 'file') setGlow(m, null);
+  const id = A.id;
+  if (!await changeTexture(id, m, slot, '')) return;
+  if (show !== 'source') { show = 'source'; unpick(); }
+  if (slot === 'glow' && A.settings.glows[m]?.how === 'file') setGlow(m, null,false,{noHistory:true});
   drawMats();
+  if (slot === 'normal') drawOpts();
   drawGlow();
   drawFooter();
   await load(true);
 }
 function drawMats() {
+  const id=A.id;
   $('#mats').replaceChildren(...A.info.materials.map((m) => {
     const own = A.textures[m.index] || {};
     const shine = make('select', { title: 'How shiny this material is in the game' }, ...SHINE.map(([v, t]) => make('option', { value: v, textContent: t, selected: (A.settings.shine[m.index] || 'normal') === v })));
     shine.setAttribute('aria-label', `Shine of ${m.name}`);
-    shine.onchange = () => { A.settings.shine[m.index] = shine.value; save({ shine: A.settings.shine }); };
+    shine.onchange = () => { if(!onAvatar(id))return;A.settings.shine[m.index] = shine.value; liveEdit(() => stage.shine(m.index, shine.value)); save({ shine: A.settings.shine },{label:'material shine'}); };
     return make('li', {}, make('div', { className: 'm' }, make('span', { textContent: m.name, title: m.name }), shine), make('div', { className: 's' }, ...Object.entries(SLOTS).map(([k, label]) => {
       const b = make('button', { textContent: own[k] ? `${label}: yours` : m[k] ? `${label}: in file` : label, className: own[k] ? 'own' : m[k] ? 'file' : '' });
       b.title = own[k] ? 'Click to take your picture off again' : 'Click to choose a picture';
       b.onclick = guard(async () => {
         if (own[k]) return dropPicture(m.index, k);
-        slotFor = [m.index, k];
+        slotFor = [A.id, m.index, k];
         $('#pickTex').click();
       });
       return b;
@@ -408,7 +846,7 @@ const GROUPS = [
     on('face', 'Face follows the character\'s', A.info.found.face?.length ? `This file has ${A.info.found.face.length} usable face shapes.` : 'This file has no usable face shapes.'),
     A.settings.options.face && slide('face_strength', 'Strength', 0.1, pct), on('jaw', 'Mouth moves while talking'), on('eyes', 'Eyes move')] },
   { name: 'Surface', rows: () => [
-    on('glow', 'Glowing markings', 'Only marked areas glow, never the whole avatar.'), slide('normal_strength', 'Normal maps', 0.1, pct), on('smooth_skin', 'No skin grain on fur (Jason)', 'The game puts skin pores on everything Jason wears as skin.')] },
+    on('glow', 'Glowing markings', 'Only marked areas glow, never the whole avatar.'), on('smooth_skin', 'No skin grain on fur (Jason)', 'The game puts skin pores on everything Jason wears as skin.')] },
   { name: 'Picture at the character switch', rows: () => [
     slide('portrait_zoom', 'Zoom', 0.05, pct), slide('portrait_turn', 'Turn', 5, (v) => `${v}°`), slide('portrait_height', 'Up or down', 1, cm)], after: () => drawPortrait() },
 ];
@@ -416,6 +854,11 @@ const openGroups = new Set();
 
 // The few settings on the front page, in plain words. The same ones are in their groups below.
 const QUICK = [
+  () => slide('normal_strength', 'Normal map strength', 0.05, pct,
+    (A.info.found.normals || Object.values(A.textures).some((m) => m.normal)
+      ? 'Preview in Original. 0% is flat; 100% keeps the authored detail.'
+      : 'No source normal map. Add one under Advanced settings > Pictures to tune it. This slider does not change a separately painted or installed game texture.') +
+    ' Convert and Install with the game closed to use the change.'),
   () => pickOne('detail_level', 'Quality', [['full', 'Full, looks best'], ['balanced', 'Balanced'], ['light', 'Light, runs best']]),
   () => kinds().has('tail') && slide('tail_angle', 'Tail height', 1, deg),
   () => kinds().has('ears') && slide('ear_angle', 'Ears forward', 1, deg),
@@ -440,33 +883,111 @@ const LOOKS = [
   ['The game runs slower', 'Detail', 'detail_level'],
   ['The picture at the character switch is framed badly', 'Picture at the character switch', 'portrait_zoom'],
 ];
-async function whatHappened() {
-  const t = A.settings.target, who = NAME[t], on = S.game.targets?.[t], b = A.builds[t], old = b && !b.current ? 'Press Convert again, then Install.' : null;
-  if (!on || on.avatar !== A.id) return b ? `${A.name} isn't installed as ${who} yet. Press Install.` : `Press Convert, then Install.`;
-  const r = await call(`/api/said?target=${t}`), at = r.at ? new Date(r.at * 1000).toLocaleString([], { weekday: 'short', hour: 'numeric', minute: '2-digit' }) : '';
-  return {
-    none: 'The avatar mod hasn\'t run in this game folder yet. It needs its loader (VIper) and has to start together with the game.',
-    old: `The game hasn't been started since you installed ${A.name}. If it is running, close it and start it again.`,
-    other: `The last session (${at}) didn't use ${A.name}. Close the game and start it again.`,
-    waiting: `The mod found ${A.name} in the last session (${at}) but didn't put it on. Play as ${who}, stand still and press F2. If nothing happens, change ${who} into the default outfit and press F2 again.`,
-    refused: old ? `The game refused this version of ${A.name} and kept the original ${who}. ${old}` : `The game refused ${A.name} and kept the original ${who}. First try the default outfit and F2 again. If it is refused again, that is a fault in Stand-In: report it with the file ${r.log}.`,
-    on: `${A.name} was put on in the last session (${at}). Play as ${who} and press F2: it switches between the avatar and the original.`,
-  }[r.what];
+const DIAG_WORDS = {
+  unseen: 'No matching swap seen in the log.',
+  unknown: 'The log is incomplete or the result is uncertain.',
+  no_log: 'No game log was found.',
+  stale: 'The assignment changed after the last log. Start the game to check it.',
+  attempt: 'A swap started; no final result was recorded.',
+  waiting: 'The swap was not ready yet. It may retry.',
+  on: 'A successful native swap was recorded.',
+  refused: 'A native swap was refused.',
+  fallback: 'The native swap failed and the overlay fallback was attempted.',
+  missing: 'The avatar file was not found.',
+  restored: 'The swap was removed or dropped.'
+};
+const DIAG_REASONS = {
+  outfit_not_ready: 'Outfit parts were not ready. Try the default outfit if the issue persists.',
+  outfit_changed: 'The outfit layout changed. Try the default outfit if the issue persists.',
+  native_refused: 'The native engine refused the swap. More detail requires reviewing the log.',
+  scene_retry: 'The mod was waiting for the scene to finish or retry.',
+  streaming_drop: 'The old skin was dropped during streaming.',
+  restore: 'The mod restored the original character.'
+};
+function diagObservation(o) {
+  return (DIAG_WORDS[o?.status] || DIAG_WORDS.unknown) + (DIAG_REASONS[o?.reason] ? ' ' + DIAG_REASONS[o.reason] : '');
 }
+async function whatHappened() {
+  const t = A.settings.target, who = NAME[t], on = S.game.targets?.[t], b = A.builds[t];
+  if (!on || on.avatar !== A.id) return b ? `${A.name} isn't installed by Stand-In as ${who}. Check Diagnostics for manually assigned avatars.` : 'Press Convert, then Install.';
+  const d = await call('/api/diagnostics'), r = d.characters[t];
+  return (r.required_missing ? 'Some required avatar files are missing. Install again. ' : '') +
+    (r.changed ? 'Installed files differ from the installation record. ' : '') + diagObservation(r.observation);
+}
+let diagnosticReport = null;
+const checkDiagnostics = guard(async () => {
+  diagnosticReport = null;
+  $('#diagExport').disabled = true;
+  $('#diagResult').textContent = 'Checking…';
+  try {
+    const d = await call('/api/diagnostics');
+    diagnosticReport = d;
+    const p = (text) => make('p', { textContent: text });
+    const parts = [p(`Stand-In ${d.app || 'unknown'} · Engine ${d.engine} · Avatar mod ${d.mod.found ? d.mod.version || 'version unknown' : 'not found'}`),
+      p(d.mod.compatible === true ? 'Installed mod has the expected feature markers.' : d.mod.compatible === false ? 'Some expected mod features were not found. Update or check compatibility.' : 'Mod compatibility is unknown.'),
+      p(d.game_found ? 'Game folder detected.' : 'Game folder not found. Set it in Settings.')];
+    if (d.configuration_error) parts.push(p('The game assignment or installation record could not be read.'));
+    for (const t of ['jason','lucia']) {
+      const c = d.characters[t], name = S.avatars.find((a) => a.id === S.game.targets?.[t]?.avatar)?.name;
+      const rows = [make('h3', { textContent: NAME[t] }), p(c.assignment === 'standin' ? (name ? `Assigned: ${name}` : 'Assigned through Stand-In') : c.assignment === 'manual' ? 'Manually assigned' : c.assignment === 'original' ? 'Original character configured' : 'Assignment unknown'),
+        p(diagObservation(c.observation))];
+      if (c.observation?.last_success != null) rows.push(p(`Last recorded success: ${c.observation.last_success.toFixed(1)} seconds into the log session.`));
+      if (c.required_missing != null) rows.push(p(c.required_missing ? `${c.required_missing} required file(s) missing.` : 'Required file(s) found.'));
+      if (c.assignment === 'standin' && c.changed == null) rows.push(p('Installed hashes could not be verified against a complete record.'));
+      if (c.changed != null) rows.push(p(`${c.changed} installed file(s) differ from the recorded hashes; ${c.missing_optional} additional recorded file(s) missing.`));
+      if (c.build_engine != null) rows.push(p(`Converted with engine ${c.build_engine}.` + (!c.build_current_engine ? ' Convert again to use this engine.' : '') + (c.build_record_matches === false ? ' The library build differs from the installed build.' : '')));
+      parts.push(make('section', { className:'diagcard' }, ...rows));
+    }
+    if (d.session) {
+      const s = d.session, v = s.versions, t = s.timing;
+      parts.push(make('section',{className:'diagcard'},make('h3',{textContent:'Last log session'}),
+        p(`VIper ${v.viper || 'unknown'} · Runtime mod ${v.runtime_mod || 'unknown'} · Game build timestamp ${v.game_timestamp || 'unknown'}`),
+        p(s.incomplete ? 'Log incomplete or changing while read; these are partial observations.' : s.stale_config ? 'The assignment changed after this log.' : 'Recorded observations, not a live game state.'),
+        p(`${t.long_ticks} logged long ticks${t.long_ticks ? `, median ${t.median_ms} ms, maximum ${t.max_ms} ms` : ''}. This is not average frame time or FPS.`),
+        p(`Memory checks: ${t.memory_queries} queries, ${t.memory_ms} ms total across these long ticks. Logging: ${t.logging_ms} ms.`),
+        p(`${s.unattributed_refusals} unattributed refusal line(s) without a provable character. Neither character is blamed for these.`)));
+    }
+    parts.push(p('The saved report includes technical status and counts, but no avatar names, file paths, account details, or raw logs.'));
+    $('#diagResult').replaceChildren(...parts);
+    $('#diagExport').disabled = false;
+  } catch (e) { $('#diagResult').textContent = 'Diagnostics could not check this installation. Try again.'; }
+});
+$('#openDiagnostics').onclick = () => { $('#diagnostics').showModal(); checkDiagnostics(); };
+$('#diagRefresh').onclick = checkDiagnostics;
+$('#diagClose').onclick = () => $('#diagnostics').close();
+$('#diagExport').onclick = () => {
+  if (!diagnosticReport) return;
+  const url = URL.createObjectURL(new Blob([JSON.stringify(diagnosticReport, null, 2)], { type:'application/json' }));
+  const a = make('a',{href:url,download:'stand-in-diagnostics.json'});
+  document.body.append(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url),1000);
+};
 const lookFor = guard(async (group, k) => {
   openGroups.add(group);
   if (!S.advanced) await setAdvanced(true);
   drawOpts();
-  const r = document.querySelector(`#opts [data-k="${k}"]`) || document.querySelector(`#opts [data-group="${group}"]`);
+  const r = document.querySelector(`#quick [data-k="${k}"]`) || document.querySelector(`#opts [data-k="${k}"]`) || document.querySelector(`#opts [data-group="${group}"]`);
   r?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   r?.classList.add('here');
   setTimeout(() => r?.classList.remove('here'), 3500);
 });
 
+function previewOption(k, v) {
+  if (k === 'normal_strength') {
+    if (authoredNormals) compareNormals(false);
+    liveEdit(() => stage.normalStrength(v));
+  } else if (k === 'glow') liveEdit(() => stage.set('glow', !!v));
+  else if ((k === 'tail_angle' && poseAvailable.tail) || (k === 'ear_angle' && poseAvailable.ears)) liveEdit(applyDraftPose);
+  else if (show === 'source' && ['auto_swing','springs','ear_angle','tail_angle','ear_mood','tail_mood'].includes(k)) { applyDraftPose(); queuePortrait(); }
+  else if (scopeOf(k) === 'portrait') queuePortrait();
+}
 function drawOpts() {
-  const o = A.settings.options;
+  const o = A.settings.options,id=A.id;
   const changed = (k) => JSON.stringify(o[k]) !== JSON.stringify(S.defaults[k]);
-  const set = (k, v, later) => { o[k] = v; if (later) saveSoon(() => ({ options: o })); else save({ options: o }); };
+  const set = (k, v, later,meta={label:k.replaceAll('_',' ')}) => {
+    if(!onAvatar(id))return;
+    A.settings.options[k] = o[k] = v; // callbacks can outlive the last save response
+    previewOption(k, v);
+    if (later) saveSoon(() => ({ options: o }),meta); else save({ options: o },meta); };
   const quick = QUICK.map((q) => q()).filter(Boolean);
   const pick = make('select', {}, make('option', { value: '', textContent: 'Choose what you see' }), ...LOOKS.filter((l) => !l[3] || l[3]()).map((l) => make('option', { value: LOOKS.indexOf(l), textContent: l[0] })));
   const answer = make('p', { className: 'answer', hidden: true });
@@ -496,32 +1017,41 @@ function drawOpts() {
   const front = new Set(quick.map((r) => r.k)), rest = Object.keys(S.defaults).filter((k) => changed(k) && !front.has(k)).length + Object.keys(A.settings.chains).length + Object.keys(A.settings.shine).length + Object.keys(A.textures).length;
   $('#more em').textContent = rest ? `${rest} changed` : '';
   $('#opts').replaceChildren(...GROUPS.filter((g) => !g.when || g.when()).map((g) => {
-    const rows = g.rows().filter(Boolean), n = rows.filter((r) => changed(r.k)).length;
+    const rows = g.rows().filter(r => r && !front.has(r.k)), n = rows.filter((r) => changed(r.k)).length;
     const d = make('details', { open: openGroups.has(g.name) }, make('summary', {}, make('span', { textContent: g.name }), n ? make('em', { textContent: `${n} changed` }) : null));
     d.dataset.group = g.name;
-    d.ontoggle = () => { if (d.open) openGroups.add(g.name); else openGroups.delete(g.name); };
+    d.ontoggle = () => { if (!d.isConnected) return; if (d.open) { openGroups.add(g.name); queuePortrait(); } else openGroups.delete(g.name); };
     for (const r of rows) d.append(row(r, o, set));
     const extra = g.after?.();
     if (extra) d.append(extra);
     if (n) {
       const b = make('button', { className: 'plain', textContent: 'Back to start values' });
-      b.onclick = () => { for (const r of rows) o[r.k] = S.defaults[r.k]; save({ options: o }); drawOpts(); };
+      b.onclick = () => { if(!onAvatar(id))return;for (const r of rows) { A.settings.options[r.k] = o[r.k] = S.defaults[r.k]; previewOption(r.k, o[r.k]); } save({ options: o },{label:g.name+' reset'}); drawOpts(); };
       d.append(b);
     }
     return d;
   }));
+  updateCompare(); queuePortrait();
 }
 
 function row(r, o, set) {
   const e = drawRow(r, o, set);
   e.dataset.k = r.k;
+  e.dataset.preview = scopeOf(r.k);
+  e.append(scopeLabel(e.dataset.preview));
+  if (r.k === 'normal_strength') {
+    const b = make('button', { type: 'button', id: 'compareNormals', className: 'plain' });
+    b.title = 'Temporarily view the same mesh and lighting at 100%. Your slider setting is not changed.';
+    b.onclick = () => compareNormals(!authoredNormals);
+    e.append(b);
+  }
   return e;
 }
 function drawRow(r, o, set) {
   const note = r.more ? make('div', { className: 'small', textContent: r.more }) : null;
   if (r.words) {
     const s = make('select', {}, ...r.words.map(([v, t]) => make('option', { value: v, textContent: t, selected: o[r.k] === v })));
-    s.onchange = () => { set(r.k, s.value); drawOpts(); };
+    s.onchange = () => { set(r.k, s.value,false,{label:r.name}); drawOpts(); };
     return make('div', { className: 'row' }, make('label', { className: 'line' }, make('span', { textContent: r.name }), s), note);
   }
   if (r.step) {
@@ -529,18 +1059,24 @@ function drawRow(r, o, set) {
     const out = make('span', { className: 'v', textContent: auto ? 'auto' : r.show(o[r.k]) });
     const to = r.log ? Math.log2 : (x) => x, from = (x) => (r.log ? 2 ** x : x);
     const s = make('input', { type: 'range', min: to(lo), max: to(hi), step: r.step, value: to(auto ? r.auto : o[r.k]) });
-    s.oninput = () => { const v = from(+s.value); out.textContent = r.show(v); set(r.k, v, true); };
-    s.onchange = () => drawOpts();
+    s.setAttribute('aria-valuetext', out.textContent);
+    bindRangeHistory(s,'option:'+r.k);
+    s.oninput = () => { const v = from(+s.value); out.textContent = r.show(v); s.setAttribute('aria-valuetext', out.textContent); set(r.k, v, true,rangeMeta('option:'+r.k,r.name)); };
+    s.onchange = () => {
+      const focused = document.activeElement === s;
+      flushEdits(); drawOpts();
+      if (focused) document.querySelector(`[data-k="${r.k}"] input[type="range"]`)?.focus({ preventScroll: true });
+    };
     const line = make('label', { className: 'line' }, make('span', { textContent: r.name }), s, out);
     if ('auto' in r && !auto) {
       const b = make('button', { className: 'plain auto', textContent: 'Automatic' });
-      b.onclick = () => { set(r.k, 'auto'); drawOpts(); };
+      b.onclick = () => { set(r.k, 'auto',false,{label:r.name}); drawOpts(); };
       return make('div', { className: 'row' }, line, note, b);
     }
     return make('div', { className: 'row' }, line, note);
   }
   const c = make('input', { type: 'checkbox', checked: o[r.k] });
-  c.onchange = () => { set(r.k, c.checked); drawOpts(); $('#swing').hidden = !o.springs; };
+  c.onchange = () => { set(r.k, c.checked,false,{label:r.name}); drawOpts(); $('#swing').hidden = !A.settings.options.springs; };
   return make('label', { className: 'check' }, c, make('span', {}, r.name, note));
 }
 
@@ -548,19 +1084,21 @@ function drawRow(r, o, set) {
 const AS = [['', 'As found'], ['tail', 'Tail'], ['ears', 'Ear'], ['hair', 'Hair or cloth'], ['whiskers', 'Whisker'], ['wings', 'Wing'], ['still', 'Doesn\'t swing']];
 let allChains = false;
 function drawChains() {
-  const s = A.settings.chains, by = new Map();
+  const id=A.id,s = A.settings.chains, by = new Map();
   for (const c of A.info.chains) {
     const k = c.name.replace(/(^|[^a-z])(left|right|l|r)(?=$|[^a-z])/gi, '$1*').replace(/\d+/g, '#') + `|${c.kind}|${c.joints}`;
     if (!by.has(k)) by.set(k, []);
     by.get(k).push(c);
   }
   const all = [...by.values()], main = all.filter((l) => l.some((c) => c.size > 0.08 || s[c.id])), show = allChains ? all : main;
-  const box = make('div', { className: 'chains' }, make('p', { className: 'small', textContent: 'Each swinging piece on its own. Change what it counts as if the program guessed wrong.' }));
+  const box = make('div', { className: 'chains' }, make('p', { className: 'small', textContent: 'Change what each piece counts as. The game calculates its motion; it is not simulated here.' }));
   box.append(...show.map((l) => {
     const c = l[0], now = s[c.id] || {}, word = c.how === 'none' ? 'doesn\'t swing' : { 0: 'tail', 1: 'ear', 2: 'hair or cloth', 3: 'whisker', 4: 'wing' }[c.kind] || 'swings';
-    const put = (x, later) => {
+    const put = (x, later,meta={label:'chain kind'}) => {
+      if(!onAvatar(id))return;
       for (const q of l) { s[q.id] = { ...s[q.id], ...x }; for (const k of Object.keys(s[q.id])) if (!s[q.id][k] || (k === 'soft' && s[q.id][k] === 1)) delete s[q.id][k]; if (!Object.keys(s[q.id]).length) delete s[q.id]; }
-      if (later) saveSoon(() => ({ chains: s, options: A.settings.options })); else save({ chains: s });
+      if ('as' in x && show === 'source') { applyDraftPose(); queuePortrait(); }
+      if (later) saveSoon(() => ({ chains: s, options: A.settings.options }),meta); else save({ chains: s },meta);
     };
     const kind = make('select', {}, ...AS.map(([v, t]) => make('option', { value: v, textContent: v ? t : `As found: ${word}`, selected: (now.as || '') === v })));
     kind.setAttribute('aria-label', `What ${c.name} is`);
@@ -568,7 +1106,9 @@ function drawChains() {
     const still = (now.as || (c.how === 'none' ? 'still' : '')) === 'still', v = now.soft ?? 1, out = make('span', { className: 'v', textContent: times(v) });
     const r = make('input', { type: 'range', min: -2, max: 2, step: 0.25, value: Math.log2(v), disabled: still });
     r.setAttribute('aria-label', `Softness of ${c.name}`);
-    r.oninput = () => { out.textContent = times(2 ** +r.value); put({ soft: 2 ** +r.value }, true); };
+    bindRangeHistory(r,'chain:'+c.id);
+    r.oninput = () => { out.textContent = times(2 ** +r.value); put({ soft: 2 ** +r.value }, true,rangeMeta('chain:'+c.id,'chain softness')); };
+    r.onchange=()=>flushEdits();
     const e = make('div', { className: 'chain' }, make('strong', { textContent: c.name + (l.length > 1 ? ` and ${l.length - 1} more` : ''), title: l.map((x) => x.name).join(', ') }), kind, make('div', { className: 'line' }, make('span', { textContent: 'Softness' }), r, out));
     return e;
   }));
@@ -582,23 +1122,33 @@ function drawChains() {
 
 function drawPortrait() {
   const t = A.settings.target, b = A.builds[t];
-  if (!b?.pictures.includes('portrait.png')) return make('p', { className: 'small', textContent: 'The picture is taken when you convert.' });
-  const again = make('button', { textContent: 'Take it again', disabled: !!S.job.on });
+  const canvas = make('canvas', { id: 'portraitLive', width: 160, height: 160, hidden: true });
+  canvas.setAttribute('aria-label', 'Estimated character-switch portrait with the current framing');
+  const live = make('figure', { className: 'portrait-preview' }, canvas,
+    make('figcaption', { id: 'portraitLiveNote', className: 'small', textContent: webglAvailable ? 'Live framing needs a loaded 3D model.' : '3D preview is unavailable in this window.' }));
+  if (!b?.pictures.includes('portrait.png')) return make('div', {}, live, make('p', { className: 'small', textContent: 'Convert to save the first portrait.' }));
+  const again = make('button', { textContent: 'Retake saved portrait', disabled: !!S.job.on });
   again.onclick = guard(async () => {
-    clearTimeout(slow);
-    await save({ options: A.settings.options });
+    const id = A.id;
+    if (!await save({ options: A.settings.options },{noHistory:true})) return;
+    if (!onAvatar(id) || A.settings.target !== t) return;
     busy('Taking the picture');
-    A = await call(`/api/avatar/${A.id}/portrait`, { target: t });
+    const updated = await call(`/api/avatar/${id}/portrait`, { target: t });
+    if (!onAvatar(id) || A.settings.target !== t) return;
+    A.builds[t] = updated.builds[t];
     busy(null);
     drawOpts();
     drawFooter();
   });
-  return make('div', { className: 'portrait' }, make('img', { src: file(`build/${t}/portrait.png`), alt: `${A.name} as shown at the character switch` }), again);
+  return make('div', {}, live, make('div', { className: 'portrait' }, make('img', { src: file(`build/${t}/portrait.png`, b.built), alt: `Last saved portrait of ${A.name}` }), again));
 }
 
 // ---------------------------------------------------------------- convert and install
 function drawFooter() {
+  drawHistoryButtons();
   const t = A.settings.target, b = A.builds[t], j = S.job, mine = j.on && j.avatar === A.id;
+  const label = $('#studioSelection');
+  if (label) label.textContent = label.title = A.name;
   $('#panel').className = t;
   document.querySelectorAll('[data-who]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.who === t));
   $('#progress').hidden = !mine;
@@ -622,9 +1172,10 @@ function drawFooter() {
   $('#convert').disabled = !!j.on;
   $('#convert').className = b?.current ? '' : 'main';
   $('#convert').textContent = b ? 'Convert again' : `Convert for ${NAME[t]}`;
-  $('#install').disabled = !b || !!j.on || !g.found || !!g.blocked || same;
+  $('#convert').title = 'Build and show this avatar in your library. Does not install or change the game.';
+  $('#install').disabled = !b?.current || dirtySaveId === A.id || !!j.on || !g.found || !!g.blocked || same;
   $('#install').className = b?.current && !same ? 'main' : '';
-  $('#install').textContent = same ? 'Installed' : `Install as ${NAME[t]}`;
+  $('#install').textContent = same ? (b.current && dirtySaveId !== A.id ? 'Installed' : 'Earlier build installed') : `Install as ${NAME[t]}`;
   $('#why').textContent = j.on && !mine ? 'Another avatar is being converted.' : !S.blender ? 'Blender wasn\'t found. Set its location in Settings.' : !b ? 'Nothing in the game changes until you install.'
     : !b.current ? (b.engine_old ? 'This was made with an earlier version of Stand-In. Convert again for the new features.' : 'You changed something since this was made. Convert again to see it.') : !b.portrait_current ? 'The picture at the character switch has new settings. Take it again to see them.' : same ? `Start the game, play as ${NAME[t]} and press F2.` : !g.found ? 'Game folder not found. Set it in Settings.' : g.blocked || '';
   tools();
@@ -635,8 +1186,24 @@ function tools() {
   document.querySelectorAll('[data-show]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.show === show));
   $('[data-show="build"]').disabled = !b;
   $('[data-tool="walk"]').disabled = show !== 'build';
-  $('#hint').textContent = show === 'source' ? 'Drag to turn, scroll to zoom, click a piece to hide it' : b && !S.advanced ? 'This is what the game gets. Press Walk to see it move.' : b ? `${num(b.tris_before)} triangles down to ${num(b.tris_after)}, shape off by ${b.shape_mm.mean} mm on average` : '';
+  const edit = show === 'source', id = A?.id, t = A?.settings.target;
+  const installed = S.game.targets?.[t], same = b && installed?.avatar === id && installed.build === String(b.built);
+  $('#hint').textContent = !webglAvailable ? '3D preview is unavailable in this window.' : edit ? 'Drag to turn · scroll to zoom · click a piece to hide it' : 'Frozen conversion · Walk is a sample animation, not game physics.';
+  $('#previewStatus').textContent = (!webglAvailable ? 'No live 3D preview. ' : edit ? 'Original + edits: controls marked Live update this view. ' : 'Last conversion: editing a live control returns to Original + edits. ') +
+    (!b ? 'Not converted yet.' : dirtySaveId === id ? 'Saving library edits…' : !b.current ? 'Changed since conversion. Convert to preview the new build.' : 'Conversion is up to date.') +
+    (!b ? ' Nothing is installed by editing.' : same ? ' The last conversion is installed.' : ' This conversion is not installed.') + (!edit && stage.surfaceIssue ? ' ' + stage.surfaceIssue : '');
+  const reset = $('#resetStudioView');
+  if (reset) reset.disabled = !webglAvailable || !A || shownAvatar !== A.id;
+  updateCompare();
 }
+
+const resetViewButton = $('#resetStudioView');
+if (resetViewButton) resetViewButton.onclick = guard(async () => {
+  if (!A || shownAvatar !== A.id || !webglAvailable) return;
+  stopExpressionPlayback(); syncExpressions();
+  if (typeof stage.resetView === 'function') stage.resetView();
+  else await load(false);
+});
 
 async function onPick(p) {
   if (glowPicking) return glowAt(p);
@@ -665,46 +1232,71 @@ $('#hidePart').onclick = () => {
   if (s.hidden.length + 1 >= A.info.parts.length) return toast('At least one part has to stay.', true);
   s.hidden = [...s.hidden, picked.part];
   unpick();
-  stage.hidden = new Set(s.hidden);
-  stage.apply();
+  liveEdit(() => { stage.hidden = new Set(s.hidden); stage.apply(); syncExpressions(true); });
   drawParts();
-  save({ hidden: s.hidden });
+  save({ hidden: s.hidden },{label:'part visibility'});
 };
-$('#name').onchange = guard(async (e) => { await save({ name: e.target.value }); $('#name').value = A.name; await refresh(); });
-document.querySelectorAll('[data-who]').forEach((b) => { b.onclick = guard(async () => { A.settings.target = b.dataset.who; drawFooter(); await save({ target: b.dataset.who }); if (show === 'build') await load(true); }); });
-document.querySelectorAll('[data-show]').forEach((b) => { b.onclick = guard(async () => { if (show === b.dataset.show) return; show = b.dataset.show; unpick(); await load(true); }); });
+$('#name').onchange = guard(async (e) => { const id=A.id,name=e.target.value.trim().slice(0,80);if(!name){e.target.value=A.name;return;}A.name=name;await save({ name },{label:'avatar name'});if(!onAvatar(id))return;$('#name').value=A.name;await refresh(); });
+document.querySelectorAll('[data-who]').forEach((b) => { b.onclick = guard(async () => { const id=A.id; if(A.settings.target===b.dataset.who)return; A.settings.target = b.dataset.who; drawFooter(); await save({ target: b.dataset.who },{label:'replacement character'}); if(onAvatar(id)&&show === 'build') await load(true); }); });
+document.querySelectorAll('[data-show]').forEach((b) => { b.onclick = guard(async () => { if (show === b.dataset.show) return; if (authoredNormals) compareNormals(false); show = b.dataset.show; pickGlow(false); unpick(); await load(true); }); });
 document.querySelectorAll('[data-tool]').forEach((b) => {
   b.onclick = () => {
     const on = b.getAttribute('aria-pressed') !== 'true';
     b.setAttribute('aria-pressed', on);
-    stage.set(b.dataset.tool, on);
+    stage.set(b.dataset.tool, on); queuePortrait();
     if (b.dataset.tool === 'night') $('#stage').classList.toggle('night', on);
   };
 });
 $('#pickTex').onchange = guard(async (e) => {
-  const f = e.target.files[0], [m, slot] = slotFor || [];
-  e.target.value = '';
-  if (f) await usePicture(f, m, slot);
+  const f = e.target.files[0], [id, m, slot] = slotFor || [];
+  e.target.value = ''; slotFor = null;
+  if (f && onAvatar(id)) await usePicture(f, m, slot);
 });
 async function usePicture(f, m, slot) {
+  const id = A.id;
   busy('Adding the picture');
-  A = await call(`/api/avatar/${A.id}/texture?material=${m}&slot=${slot}`, f, true);
+  if (!await changeTexture(id, m, slot, f)) return;
   drawMats();
-  if (show === 'source') await stage.picture(m, slot, file(`textures/${A.textures[m][slot]}`));
-  if (slot === 'glow') { waiting.delete(+m); setGlow(m, null); setNight(true); drawGlow(); }
+  if (show !== 'source') { show = 'source'; unpick(); await load(true); }
+  else await stage.picture(m, slot, file(`textures/${A.textures[m][slot]}`));
+  if (!onAvatar(id)) return;
+  updateCompare(); queuePortrait();
+  if (slot === 'normal') drawOpts();
+  if (slot === 'glow') { waiting.delete(+m); setGlow(m, null,false,{noHistory:true}); setNight(true); drawGlow(); }
   drawFooter();
   busy(null);
 }
 $('#swingPick').onclick = () => $('#pickSwing').click();
-$('#pickSwing').onchange = guard(async (e) => { const f = e.target.files[0]; e.target.value = ''; if (!f) return; busy('Reading the second VRM'); A = await call(`/api/avatar/${A.id}/swing`, f, true); drawPanel(); busy(null); });
-$('#swingDrop').onclick = guard(async () => { A = await call(`/api/avatar/${A.id}/swing`, '', true); drawPanel(); });
-$('#convert').onclick = guard(async () => { clearTimeout(slow); await save({ detail: A.settings.detail, options: A.settings.options, chains: A.settings.chains, shine: A.settings.shine, glows: A.settings.glows }); take(await call(`/api/avatar/${A.id}/convert`, { target: A.settings.target })); });
+async function changeSwing(data) {
+  const id = A.id;
+  await flushEdits();
+  if (!onAvatar(id)) return;
+  busy(data ? 'Reading the second VRM' : 'Removing borrowed swing');
+  const task = saving.then(() => call(`/api/avatar/${id}/swing`, data, true));
+  saving = task.then(() => true, () => false);
+  const result = await task;
+  editHistory.forget(id);
+  if (!onAvatar(id)) return;
+  A.swing_from = result.swing_from; A.swing_chains = result.swing_chains; A.builds = result.builds;
+  historyRebase(true);
+  if (show === 'source') applyDraftPose();
+  drawPanel(); queuePortrait(); busy(null);
+}
+$('#pickSwing').onchange = guard(async (e) => { const f = e.target.files[0]; e.target.value = ''; if (f) await changeSwing(f); });
+$('#swingDrop').onclick = guard(() => changeSwing(''));
+$('#convert').onclick = guard(async () => {
+  const id = A.id, target = A.settings.target;
+  if (!await save({ detail: A.settings.detail, options: A.settings.options, chains: A.settings.chains, shine: A.settings.shine, glows: A.settings.glows },{noHistory:true})) return;
+  if (!onAvatar(id) || A.settings.target !== target) return;
+  take(await call(`/api/avatar/${id}/convert`, { target }));
+});
 $('#stop').onclick = guard(() => call('/api/stop', {}));
 $('#install').onclick = guard(async () => {
-  const t = A.settings.target, now = called(S.game.targets[t].file), first = now === 'the original';
+  const id = A.id, t = A.settings.target, expectedBuild = A.builds[t]?.built, now = called(S.game.targets[t].file), first = now === 'the original';
   if (!await ask(`Install ${A.name} as ${NAME[t]}?`, `${first ? `In the game, F2 switches between ${A.name} and the original. Undo takes it out again.` : `It replaces ${now}, which stays in the game folder so Undo can bring it back.`}\n\nSave your game before the first F2 with a new avatar. The mod can still freeze the graphics card at that moment.`, 'Install')) return;
+  if (!onAvatar(id) || A.settings.target !== t || dirtySaveId === id || !A.builds[t]?.current || A.builds[t].built !== expectedBuild) return;
   busy('Copying into the game');
-  const r = await call(`/api/avatar/${A.id}/install`, { target: t });
+  const r = await call(`/api/avatar/${id}/install`, { target: t });
   busy(null);
   take(r);
   const less = r.result.left_out;
@@ -712,8 +1304,10 @@ $('#install').onclick = guard(async () => {
 });
 $('#remove').onclick = guard(async () => {
   if (!await ask(`Remove ${A.name}?`, 'The copy in this library and everything made from it go to the Recycle Bin. Your original VRM file isn\'t touched.', 'Remove')) return;
-  const s = await call(`/api/avatar/${A.id}/remove`, {});
-  A = null;
+  const id=A.id; const s = await call(`/api/avatar/${id}/remove`, {});
+  editHistory.forget(id);for(const key of expressionLevels.keys())if(key.startsWith(id+'/'))expressionLevels.delete(key);
+  const label = $('#studioSelection'); if (label) label.textContent = label.title = '';
+  A = null; shownAvatar = null; ++openNumber; ++loadNumber; drawHistoryButtons();
   stage.clear();
   unpick();
   $('#panel').hidden = $('#tools').hidden = true;
@@ -799,7 +1393,60 @@ $('#lookNow').onclick = async () => {
     if (!u.error) drawUpdate(u);
   } catch (e) { t.textContent = e.message; }
 };
-$('#openSettings').onclick = () => { drawMod(); $('#setUpdates').checked = S.check_updates; $('#updateText').textContent = ''; $('#setGame').value = S.game.folder || ''; $('#setBlender').value = S.blender || ''; $('#setError').textContent = ''; $('#settings').showModal(); };
+// Settings edits affect every avatar; loading/dragging never writes the mod configuration.
+let gameExpr=null, gameExprLoad=0, gameExprBusy=false, gameExprDraft={};
+const gameExprChanged=()=> Object.fromEntries((gameExpr?.controls||[]).filter(c=>gameExprDraft[c.key]!==c.value).map(c=>[c.key,gameExprDraft[c.key]]));
+function drawGameExpressions(s) {
+  gameExpr=s; gameExprDraft={};
+  const box=$('#gameExpressionControls'), saveBtn=$('#saveGameExpressions');
+  box.replaceChildren(); saveBtn.disabled=true;
+  $('#gameExpressionStatus').textContent=!s?.available ? s?.reason || 'Unavailable.' : s.blocked || 'Changes here are not applied until you save.';
+  for(const c of s?.controls||[]) {
+    gameExprDraft[c.key]=c.value;
+    const input=make('input',{type:'range',min:'0',max:String(c.max*100),step:'any',value:String(c.value*100),disabled:!!s.blocked});
+    const out=make('output',{value:Math.round(c.value*100)+'%'});
+    input.id='global-'+c.key; out.htmlFor?.add?.(input.id);
+    const title=make('span',{textContent:c.label}); title.id=input.id+'-label';
+    const hint=make('small',{textContent:c.hint,className:'small'}); hint.id=input.id+'-hint';
+    input.setAttribute('aria-labelledby',title.id); input.setAttribute('aria-describedby',hint.id); input.setAttribute('aria-valuetext',out.value);
+    const label=make('label',{},title,out,input,hint); label.htmlFor=input.id;
+    input.oninput=()=>{
+      if(input.disabled || gameExprBusy) return;
+      const n=Math.round(Number(input.value)); if(!Number.isFinite(n)) return;
+      gameExprDraft[c.key]=Math.max(0,Math.min(n/100,c.max)); out.value=Math.round(gameExprDraft[c.key]*100)+'%';
+      input.setAttribute('aria-valuetext',out.value); saveBtn.disabled=!!s.blocked || !Object.keys(gameExprChanged()).length;
+    };
+    box.append(label);
+  }
+}
+async function reloadGameExpressions(){
+  if (gameExprBusy) return;
+  const n=++gameExprLoad; drawGameExpressions({reason:'Reading game-wide settings…'});
+  try {
+    const s=await call('/api/game-expressions');
+    if(n===gameExprLoad && $('#settings').open && $('#gameExpressions').open) drawGameExpressions(s);
+  } catch(e){if(n===gameExprLoad) drawGameExpressions({reason:e.message});}
+}
+$('#gameExpressions').ontoggle=()=>{if($('#gameExpressions').open) void reloadGameExpressions(); else {++gameExprLoad; gameExpr=null;}};
+$('#reloadGameExpressions').onclick=reloadGameExpressions;
+$('#saveGameExpressions').onclick=guard(async()=>{
+  if(gameExprBusy || !gameExpr?.available || gameExpr.blocked || !$('#settings').open) return;
+  if($('#setGame').value.trim()!==(S.game.folder || '').trim()){ $('#gameExpressionStatus').textContent='Save the game-folder change and reopen Settings first.'; return; }
+  const changes=gameExprChanged(); if(!Object.keys(changes).length) return;
+  const revision=gameExpr.revision;
+  gameExprBusy=true; $('#saveGameExpressions').disabled=true;
+  if(!await ask('Save gameplay expressions for every avatar?', 'This changes the configured game, not your preview. Stand-In keeps a backup next to the mod settings. Restart the game to test.', 'Save for all avatars')) {gameExprBusy=false; $('#saveGameExpressions').disabled=!Object.keys(gameExprChanged()).length; return;}
+  if(!$('#settings').open || revision!==gameExpr?.revision) { gameExprBusy=false; return; }
+  $('#reloadGameExpressions').disabled=true;
+  for(const input of $('#gameExpressionControls').querySelectorAll('input')) input.disabled=true;
+  try {
+    const r=await call('/api/game-expressions',{scope:'all-avatars',revision,values:changes});
+    drawGameExpressions(r.settings);
+    $('#gameExpressionStatus').textContent=r.changed ? 'Saved for every avatar. Use the next game launch to test. Backup: '+r.backup : 'Already saved; nothing changed.';
+  } catch(e){drawGameExpressions({reason:e.message+' Reload values before trying again.'});}
+  finally{gameExprBusy=false;$('#reloadGameExpressions').disabled=false;}
+});
+$('#openSettings').onclick = () => { $('#gameExpressions').open=false; ++gameExprLoad; gameExpr=null; drawMod(); $('#setUpdates').checked = S.check_updates; $('#updateText').textContent = ''; $('#setGame').value = S.game.folder || ''; $('#setBlender').value = S.blender || ''; $('#setError').textContent = ''; $('#settings').showModal(); };
 $('#setSave').onclick = async () => {
   try { take(await call('/api/config', { game: $('#setGame').value, blender: $('#setBlender').value, check_updates: $('#setUpdates').checked })); $('#settings').close(); } catch (e) { $('#setError').textContent = e.message; }
 };
@@ -820,9 +1467,14 @@ news.onmessage = guard(async (e) => {
   if (!A) return;
   if (was.on && !j.on) {
     await refresh();
-    if (j.avatar === A.id) {
-      A = await call(`/api/avatar/${A.id}`);
-      if (j.done) { show = 'build'; drawOpts(); toast('Converted. This is the model the game gets.'); await load(true); } else toast(j.error, true);
+    if (onAvatar(j.avatar)) {
+      const result = await call(`/api/avatar/${j.avatar}`);
+      if (!onAvatar(j.avatar)) return;
+      A.builds = result.builds;
+      if (j.done && (!j.target || j.target === A.settings.target)) {
+        show = 'build'; compareNormals(false); pickGlow(false); drawOpts();
+        toast('Conversion ready to preview. Nothing was installed.'); await load(true);
+      } else if (!j.done) toast(j.error, true);
     }
   }
   drawFooter();

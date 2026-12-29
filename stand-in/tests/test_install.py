@@ -207,7 +207,7 @@ with tempfile.TemporaryDirectory(prefix="standin-test-") as root:
     no = "[ 38.6] native_mesh: swap refused (native_strict_split): 2 outfit parts, worst cost 7266000.0; the original character stays\n"
     ok("said: no log", I.said("lucia")["what"] == "none")
     for what, text in (("other", load("Old") + on("Old")), ("other", load("Old") + no), ("waiting", "[ 1.0] 'SI_cat_1_lucia.glb' loaded\n" + load("Old") + no),
-                       ("refused", load("SI_cat_1_lucia") + no), ("on", load("SI_cat_1_lucia") + no + load("SI_cat_1_lucia") + on("SI_cat_1_lucia")),
+                       ("waiting", load("SI_cat_1_lucia") + no), ("on", load("SI_cat_1_lucia") + no + load("SI_cat_1_lucia") + on("SI_cat_1_lucia")),
                        ("on", load("SI_cat_1_lucia") + on("SI_cat_1_lucia") + load("Old") + no)):
         write(log, text.encode())
         os.utime(log, (time.time() + 5,) * 2)

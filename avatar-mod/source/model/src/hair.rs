@@ -100,7 +100,7 @@ fn kind_of(hash: u32) -> u32 {
     }
     let k = kind_of_slow(hash);
     let mut c = KIND_CACHE.lock();
-    if c.len() < 4096 {
+    if k != 0 && c.len() < 4096 {
         c.push((hash, k));
     }
     k
@@ -119,7 +119,15 @@ fn kind_of_slow(hash: u32) -> u32 {
     0
 }
 
-/// Takes the ped's hair pieces off. Returns how many were taken off.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum LayerScan {
+    Clean,
+    Removed { count: usize, deferred: bool, failed: bool },
+    Deferred,
+    Failed,
+    Unsupported,
+}
+
 #[derive(Default)]
 pub struct Layers {
     known: Vec<(u32,u32)>,
@@ -127,71 +135,140 @@ pub struct Layers {
     passes: u8,
     last_change: u64,
     changes: u8,
+    next_attempt: u64,
+    failures: u8,
+    generation: u64,
+    blocked: bool,
 }
 impl Layers {
+    /// Merge pending work; repeated rebind/reveal signals never postpone it or bypass backoff.
+    fn request(&mut self, now:u64, delay:u64, passes:u8, new_generation:bool) {
+        if new_generation {
+            self.generation = self.generation.wrapping_add(1);
+            if self.passes == 0 {
+                self.failures = 0;
+                // Unsupported results are checked again only on an actual rebind/reveal.
+                self.blocked = false;
+            }
+        }
+        if self.blocked { return; }
+        let when = now.saturating_add(delay).max(self.next_attempt);
+        self.due = if self.passes == 0 { when } else { self.due.min(when) };
+        self.passes = self.passes.max(passes);
+    }
+
     pub fn before_rebind(&mut self,g:&Game<'_>,ped:&Ped<'_>,now:u64)->bool {
         if now.saturating_sub(self.last_change)<1800 {return false;}
-        self.due=now;self.passes=1;
+        self.request(now,0,1,false);
         self.check(g,ped,now)
     }
 
-    /// 12-24: the avatar is back on already: take the hair layers off right now, and look once more later.
     pub fn soon(&mut self, now:u64) {
-        if now.saturating_sub(self.last_change)<1800 {self.schedule(now);} else {self.due=now;self.passes=2;}
+        let delay = if now.saturating_sub(self.last_change)<1800 {1800} else {0};
+        self.request(now,delay,2,true);
     }
 
     pub fn schedule(&mut self, now:u64) {
-        self.due=now.saturating_add(1800);
-        self.passes=1;
+        self.request(now,1800,1,true);
     }
-    // Allow streamed items to settle. No outfit capture in the steady state.
-    pub fn check(&mut self,g:&Game<'_>,ped:&Ped<'_>,now:u64)->bool {
-        if self.passes==0 || now<self.due {return false;}
+
+    fn ready(&mut self, now:u64)->bool {
+        if self.passes==0 || now<self.due || self.blocked {return false;}
         if now.saturating_sub(self.last_change)>90_000 {self.changes=0;}
-        // Too soon after the last time: come back later. The look itself is kept.
         let from=self.last_change.saturating_add(Self::gap(self.changes));
-        if self.last_change>0 && now<from {
-            if self.changes>=2 && from-now>1000 {viper::log!("hair and skin layers: {} times in a row, next look in {} ms",self.changes,from-now);}
-            self.due=from;
+        let earliest = self.next_attempt.max(if self.last_change>0 {from} else {0});
+        if now<earliest {
+            self.due=earliest;
             return false;
         }
         self.passes-=1;
+        self.next_attempt=now.saturating_add(1800);
         self.due=now.saturating_add(2200);
-        let n=strip(g,ped,self);
-        if n>0 {
-            self.last_change=now;
-            self.changes=self.changes.saturating_add(1);
-            // The game may put them on once more while it builds the outfit: look again.
-            self.passes=self.passes.max(1);
-            viper::log!("Muspo outfit refresh removed {} restored layers",n);
-            return true;
-        }
-        // Nothing left to take off: the next change is handled at once again.
-        self.changes=0;
-        false
+        true
     }
 
-    /// How long to wait after the last time (ms), so that a game that keeps putting them back is not asked to build the outfit over and over.
+    fn finish(&mut self, now:u64, outcome:LayerScan)->usize {
+        let incomplete = match outcome {
+            LayerScan::Clean => {
+                self.changes=0;
+                self.failures=0;
+                false
+            }
+            LayerScan::Removed { count, deferred, failed } => {
+                self.last_change=now;
+                self.changes=self.changes.saturating_add(1);
+                self.passes=self.passes.max(1);
+                self.next_attempt=self.next_attempt.max(now.saturating_add(Self::gap(self.changes)));
+                viper::log!("model-replacement: outfit refresh removed {} restored layers",count);
+                if !deferred && !failed {self.failures=0;}
+                deferred || failed
+            }
+            LayerScan::Deferred | LayerScan::Failed => true,
+            LayerScan::Unsupported => {
+                self.passes=0;
+                self.blocked=true;
+                viper::log!("layers inspection: unsupported catalogue; generation {}",self.generation);
+                false
+            }
+        };
+        if incomplete {
+            self.failures=self.failures.saturating_add(1);
+            // Five consecutive incomplete inspections, including partial removals.
+            self.blocked=self.failures>=5;
+            let delay=match self.failures {1=>2200,2=>4000,3=>8000,_=>15000};
+            self.next_attempt=self.next_attempt.max(now.saturating_add(delay));
+            if self.blocked { self.passes=0; } else {
+                self.due=self.next_attempt;
+                self.passes=self.passes.max(1);
+            }
+            viper::log!("layers inspection: {:?}; generation {}; attempts {}; retry {}",outcome,self.generation,self.failures,!self.blocked);
+        }
+        match outcome {LayerScan::Removed{count,..}=>count,_=>0}
+    }
+
+    pub fn check(&mut self,g:&Game<'_>,ped:&Ped<'_>,now:u64)->bool {
+        if !self.ready(now) {return false;}
+        let outcome=inspect(g,ped,self);
+        self.finish(now,outcome)>0
+    }
+
     fn gap(n:u8)->u64 {
         match n {0..=1=>1800, 2..=4=>3000, 5..=8=>6000, 9..=18=>15_000, _=>60_000}
     }
 }
 
 pub fn strip(g: &Game<'_>, ped: &Ped<'_>, layers:&mut Layers) -> usize {
-    if !SITES.iter().all(|(rva, want)| get::<[u8; 7]>(game_addr(*rva)) == Some(*want)) {
-        viper::log!("model-replacement: hair: the clothing catalogue isn't where expected; hair stays");
-        return 0;
+    let now=viper_rt::sys::now_ms();
+    layers.request(now,0,1,false);
+    if !layers.ready(now) {return 0;}
+    let outcome=inspect(g,ped,layers);
+    layers.finish(now,outcome)
+}
+
+fn inspect(g: &Game<'_>, ped: &Ped<'_>, layers:&mut Layers) -> LayerScan {
+    for (rva,want) in &SITES {
+        match get::<[u8; 7]>(game_addr(*rva)) {
+            Some(got) if got != *want => {
+                viper::log!("model-replacement: hair: the clothing catalogue isn't where expected; hair stays");
+                return LayerScan::Unsupported;
+            }
+            None => return LayerScan::Deferred,
+            _ => {}
+        }
     }
-    let Ok(o) = Outfit::of(g, ped) else { return 0 };
+    let Ok(o) = Outfit::of(g, ped) else { return LayerScan::Deferred };
     let items = o.items(g);
     o.release(g);
+    if items.is_empty() {return LayerScan::Deferred;}
     let mut off: Vec<(u32, &str)> = Vec::new();
+    let (mut deferred,mut failed)=(false,false);
     for it in &items {
         let k = if let Some(&(_,k))=layers.known.iter().find(|&&(h,_)|h==it.hash) {k} else {
             let k=kind_of(it.hash);
             if k!=0 && layers.known.len()<256 {layers.known.push((it.hash,k));}
             k
         };
+        if k==0 {deferred=true;continue;}
         // Skin layers the game paints in the head/body texture space (tan, sunburn, oil, dirt,
         // marks) and body-hair grooms land on the new mesh's UVs as dark patches: off too.
         let layer = kinds::find(k).and_then(|(n, w)| {
@@ -211,6 +288,8 @@ pub fn strip(g: &Game<'_>, ped: &Ped<'_>, layers:&mut Layers) -> usize {
         if let Some(name) = HAIR_KINDS.iter().find(|(h, _)| *h == k).map(|(_, n)| *n).or(layer) {
             if ped.take_off(it.hash).is_ok() {
                 off.push((it.hash, name));
+            } else {
+                failed=true;
             }
         }
     }
@@ -223,5 +302,9 @@ pub fn strip(g: &Game<'_>, ped: &Ped<'_>, layers:&mut Layers) -> usize {
             off
         );
     }
-    off.len()
+    if !off.is_empty() {
+        LayerScan::Removed{count:off.len(),deferred,failed}
+    } else if failed {LayerScan::Failed}
+    else if deferred {LayerScan::Deferred}
+    else {LayerScan::Clean}
 }

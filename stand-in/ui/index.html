@@ -3,31 +3,40 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Stand-In</title>
+<title>Avatar Studio · Stand-In</title>
 <link rel="icon" href="/ui/icon.svg">
+<script src="/ui/theme.js"></script>
 <link rel="stylesheet" href="/ui/style.css">
+<link rel="stylesheet" href="/ui/studio.css">
 <script type="importmap">{"imports":{"three":"/ui/vendor/three.module.min.js"}}</script>
 </head>
 <body>
-<header>
-  <h1>Stand-In</h1>
-  <div id="game" class="game" aria-live="polite"></div>
-  <button id="openSettings" class="plain">Settings</button>
+<header class="studio-bar">
+  <div class="brand">
+    <svg class="brand-bat" aria-hidden="true" width="30" height="23" viewBox="0 0 40 30" fill="currentColor"><path d="M1.5 3.5c6 .2 10.6 3.4 14.1 8.5l1.2-5.2 3.2 2.8 3.2-2.8 1.2 5.2c3.5-5.1 8.1-8.3 14.1-8.5.3 6.6-1.6 11-5.6 14.9-1.4-1-3.2-1.1-4.7-.5-.1 2.6-1.2 4.5-3.4 5.9-2.2-.1-3.5 1.7-4.8 4-1.3-2.3-2.6-4.1-4.8-4-2.2-1.4-3.3-3.3-3.4-5.9-1.5-.6-3.3-.5-4.7.5-4-3.9-5.9-8.3-5.6-14.9Z"/></svg><span>Stand-In</span>
+  </div>
+  <div class="installed-bar"><span class="eyebrow">In the game</span><div id="game" class="game" aria-live="polite"></div></div>
 </header>
 <div id="update" class="update" role="status" hidden></div>
 
-<main>
-  <nav aria-label="Your avatars">
-    <button id="add" class="add">Add a VRM</button>
+<main class="bare">
+  <nav class="library-rail" aria-labelledby="libraryHeading">
+    <div class="rail-top"><div><span class="eyebrow">Library</span><h2 id="libraryHeading">Avatars</h2></div>
+      <button id="add" class="add" title="Import a VRM avatar"><span aria-hidden="true">+</span> Add VRM</button></div>
     <ul id="library"></ul>
     <input id="pickVrm" type="file" accept=".vrm" hidden>
+    <div class="rail-links">
+      <button id="openDiagnostics" class="plain"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><path d="M2 13h5l3-8 4 15 3-7h5"/></svg>Diagnostics</button>
+      <button id="openSettings" class="plain"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><path d="M4 7h2m6 0h8M4 17h8m6 0h2"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>Settings</button>
+    </div>
   </nav>
-
-  <section id="stage" aria-label="3D view">
-    <canvas id="view"></canvas>
+  <div class="studio-center">
+    <div class="viewport-heading"><div><span class="eyebrow">Workspace</span><h1>Avatar Studio</h1></div><span id="studioSelection"></span></div>
+    <section id="stage" aria-label="3D avatar preview">
+    <canvas id="view" aria-label="3D avatar preview. Drag to rotate and scroll to zoom."></canvas>
     <div id="empty" class="empty">
-      <h2>Drop a VRM here</h2>
-      <p>It gets fitted to Jason or Lucia, slimmed down to what the game can hold, and installed with a way back. Everything stays on this PC.</p>
+      <span class="eyebrow">Avatar library</span><h2>Drop a VRM here</h2>
+      <p>Preview your avatar, tune its appearance, then fit it to Jason or Lucia. Importing never changes the game.</p>
       <button class="main" id="addBig">Choose a file</button>
     </div>
     <div id="busy" class="busy" hidden><span></span></div>
@@ -35,31 +44,74 @@
       <strong></strong><span></span>
       <div><button id="hidePiece">Hide this piece</button><button id="hidePart">Hide the whole part</button><button id="unpick" class="plain" aria-label="Close">Close</button></div>
     </div>
+    </section>
     <div id="tools" class="tools" hidden>
       <div class="seg" role="group" aria-label="Which model to show">
-        <button data-show="source" aria-pressed="true">Original</button>
-        <button data-show="build" aria-pressed="false">In-game model</button>
+        <button data-show="source" aria-pressed="true" title="Source mesh with your current material and visibility settings">Original + edits</button>
+        <button data-show="build" aria-pressed="false" title="Last converted model, not necessarily installed">Last conversion</button>
       </div>
       <div class="group" role="group" aria-label="View options">
         <button data-tool="wire" aria-pressed="false">Triangles</button>
         <button data-tool="night" aria-pressed="false">Night</button>
         <button data-tool="walk" aria-pressed="false">Walk</button>
+        <button id="resetStudioView" title="Reset the camera without changing the avatar">Reset view</button>
       </div>
       <p id="hint"></p>
+      <p id="previewStatus" class="small preview-status"></p>
     </div>
-  </section>
+  </div>
 
-  <aside id="panel" hidden aria-label="Avatar settings">
+  <aside id="panel" hidden aria-labelledby="appearanceHeading">
     <div class="scroll">
-      <input id="name" class="name" aria-label="Name" maxlength="80" spellcheck="false">
-      <p id="by" class="by"></p>
-
-      <h2>Stands in for</h2>
+      <div class="inspector-heading"><span class="eyebrow">Inspector</span><h2 id="appearanceHeading">Appearance</h2></div>
+      <div class="edit-history" role="group" aria-label="Avatar edit history (does not undo game installation)">
+        <button id="undoEdit" type="button" disabled aria-keyshortcuts="Control+Z Meta+Z" title="Undo editor edits only (Ctrl+Z)">↶ Undo edit</button>
+        <button id="redoEdit" type="button" disabled aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" title="Redo editor edits only (Ctrl+Y / Ctrl+Shift+Z)">↷ Redo edit</button>
+        <small>Editor changes · Ctrl+Z / Ctrl+Y</small>
+      </div>
+      <div class="avatar-target">
+      <div class="target-name"><label for="name" class="eyebrow">Avatar name</label>
+      <input id="name" class="name" maxlength="80" spellcheck="false">
+      <p id="by" class="by"></p></div>
+      <div><h3 class="eyebrow">Replaces</h3>
       <div class="who" role="group" aria-label="Character to replace">
         <button data-who="jason">Jason</button>
         <button data-who="lucia">Lucia</button>
       </div>
 
+      </div></div>
+      <details id="expressionStudio" class="expression-studio">
+        <summary><span>Expressions</span><small>Source preview</small></summary>
+        <div class="expression-body">
+          <p class="small">Try a mood, watch it loop, and tune how strongly each part moves. Full avatar fits the whole rig and angles the camera to show the tail. Closing this panel returns it to rest.</p>
+          <div id="expressionPresets" class="expression-presets" role="group" aria-label="Preview an expression">
+            <button type="button" data-expression="neutral" aria-pressed="true">Neutral</button>
+            <button type="button" data-expression="happy" aria-pressed="false" disabled>Happy</button>
+            <button type="button" data-expression="sad" aria-pressed="false" disabled>Sad</button>
+            <button type="button" data-expression="angry" aria-pressed="false" disabled>Angry</button>
+            <button type="button" data-expression="surprised" aria-pressed="false" disabled>Surprised</button>
+            <button type="button" data-expression="relaxed" aria-pressed="false" disabled>Relaxed</button>
+            <button type="button" data-expression="talk" aria-pressed="false" disabled>Talk sample</button>
+          </div>
+          <div class="expression-motion" role="group" aria-label="Expression preview playback and camera">
+            <button id="expressionFullView" type="button" disabled title="Fit the whole avatar, including its mapped appendages, in the source viewport">Full avatar</button>
+            <button id="expressionPlayback" type="button" disabled>Play motion</button>
+          </div>
+          <p id="expressionStatus" class="small" role="status"></p>
+          <button id="expressionSource" type="button" hidden>Show original to preview</button>
+          <div id="expressionLevels" class="expression-levels" hidden>
+            <label data-expression-row="face" hidden><span>Face expression</span><output for="ex-face">100%</output><input id="ex-face" type="range" min="0" max="150" step="5" value="100" data-expression-level="face" aria-valuetext="100 percent"></label>
+            <label data-expression-row="mouth" hidden><span>Mouth movement</span><output for="ex-mouth">100%</output><input id="ex-mouth" type="range" min="0" max="150" step="5" value="100" data-expression-level="mouth" aria-valuetext="100 percent"></label>
+            <label data-expression-row="ears" hidden><span>Ear movement</span><output for="ex-ears">100%</output><input id="ex-ears" type="range" min="0" max="150" step="5" value="100" data-expression-level="ears" aria-valuetext="100 percent"></label>
+            <label data-expression-row="tail" hidden><span>Tail movement</span><output for="ex-tail">100%</output><input id="ex-tail" type="range" min="0" max="150" step="5" value="100" data-expression-level="tail" aria-valuetext="100 percent"></label>
+            <label data-expression-row="wings" hidden><span>Wing movement</span><output for="ex-wings">100%</output><input id="ex-wings" type="range" min="0" max="150" step="5" value="100" data-expression-level="wings" aria-valuetext="100 percent"></label>
+            <button id="expressionReset" type="button" class="plain">Reset this sample to 100%</button>
+          </div>
+          <p id="expressionMissing" class="small"></p>
+          <p class="small">Preview levels are remembered for this avatar in this session. They do not change a conversion or the game.</p>
+        </div>
+      </details>
+      <div id="quick" class="opts" aria-label="Quick appearance settings"></div>
       <p id="moves" class="moves"></p>
       <div id="notes"></div>
 
@@ -67,8 +119,6 @@
       <p class="small">Untick what you don't need, or click the model to hide a single piece.</p>
       <ul id="parts" class="parts"></ul>
 
-      <h2>Quick settings</h2>
-      <div id="quick" class="opts"></div>
 
       <h2>Glow</h2>
       <p id="glowText" class="small"></p>
@@ -87,7 +137,7 @@
       <input id="pickTex" type="file" accept=".png,.jpg,.jpeg" hidden>
 
       <h2>Everything you can adjust</h2>
-      <p class="small">The start values fit most avatars. Change one thing, convert again and compare.</p>
+      <p class="small">Each option says where you can see its effect. Convert updates the model in your library, not the game.</p>
       <div id="opts" class="opts"></div>
       <div id="swing" class="swing">
         <span id="swingText"></span>
@@ -101,6 +151,7 @@
     </div>
 
     <footer>
+      <div class="eyebrow action-label">Build &amp; install</div>
       <div id="result"></div>
       <div id="progress" class="progress" hidden>
         <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100"><i></i></div>
@@ -122,12 +173,29 @@
   </form>
 </dialog>
 
+<dialog id="diagnostics">
+  <h2>Diagnostics</h2>
+  <p class="small">Checks files and the last game log. It does not change the game or show live FPS.</p>
+  <div id="diagResult" aria-live="polite">Checking…</div>
+  <div class="row"><button id="diagRefresh">Check again</button><button id="diagExport" disabled>Save report</button><button id="diagClose" class="plain">Close</button></div>
+</dialog>
+
 <dialog id="settings">
   <form method="dialog">
     <h2>Settings</h2>
+    <label>Appearance<select id="themeMode" aria-describedby="themeHint"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label>
+    <p id="themeHint" class="small">Changes immediately in this browser. Avatar lighting stays unchanged.</p>
     <label>Game folder<input id="setGame" spellcheck="false" placeholder="The folder with GTA VI and its mods folder"></label>
     <label>Blender<input id="setBlender" spellcheck="false" placeholder="…\blender.exe"></label>
     <p id="setError" class="error" role="alert"></p>
+    <details id="gameExpressions" class="gameplay-expressions">
+      <summary>Gameplay expression intensity <small>All avatars</small></summary>
+      <p class="small">These are game-wide settings, separate from the source preview. Only verified controls for your installed mod appear. They apply on the next game launch and require matching avatar shapes or chains.</p>
+      <div id="gameExpressionControls" class="gameplay-expression-controls"></div>
+      <p id="gameExpressionStatus" class="small" role="status"></p>
+      <button type="button" id="saveGameExpressions" disabled>Save for all avatars</button>
+      <button type="button" id="reloadGameExpressions" class="plain">Reload values</button>
+    </details>
     <div id="mod" class="mod"></div>
     <div class="mod">
       <label class="tick"><input id="setUpdates" type="checkbox"> Look for updates once a day</label>

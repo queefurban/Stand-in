@@ -13,6 +13,9 @@ import zlib
 
 import numpy as np
 
+from expression_poses import MOUTH, discover, above_neutral
+from normal_groups import source_has_creases
+
 DTYPES = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
 REQUIRED = ["hips", "spine", "head"] + [s + b for s in ("left", "right") for b in
@@ -20,7 +23,7 @@ REQUIRED = ["hips", "spine", "head"] + [s + b for s in ("left", "right") for b i
 KIND_NAMES = {0: "tail", 1: "ears", 2: "hair and cloth", 3: "whiskers", 4: "wings", 5: "jaw", 6: "eyes"}
 
 
-INFO_FORMAT = 5  # goes up when summary() says more; the window then reads stored files again
+INFO_FORMAT = 10  # goes up when summary() says more; the window then reads stored files again
 KIND_IDS = {"tail": 0, "ears": 1, "hair": 2, "whiskers": 3, "wings": 4}
 
 # The face movements the mod knows. For each: names of shapes that do it, as they come in face-tracking sets (ARKit, Unified
@@ -42,6 +45,18 @@ FACE = [
     ("LowerDown", ["mouthlowerdown#", "lowerlipdepressor#", "mouthlowerdown"]),
     ("Cheek", ["cheeksquint#", "cheekraiser#", "cheeksquint"]),
 ]
+# Additional exact component names in custom anthro/VRChat rigs. Existing recognized
+# authored controls keep priority. Exclude snarl, tongue, pupil, arbitrary mood/viseme
+# controls from unrelated native channels.
+FACE_EXTRA = {
+    "Blink": ["eyesblink#", "vrcblink#"],
+    "Wide": ["eyeslidopen"],
+    "BrowDown": ["browangry#"],
+    "BrowInUp": ["browsad#"],
+    "Smile": ["mouthlipssmile#", "mouthlipssmile"],
+    "Frown": ["mouthlipsfrown#", "mouthlipsfrown"],
+    "Stretch": ["mouthlipswide#", "mouthlipswide"],
+}
 ONE_SIDED = {"Pucker", "Funnel"}  # one movement for the whole mouth
 
 
@@ -186,6 +201,13 @@ def png_alpha(b):
 
 class Vrm:
     def __init__(self, path):
+        try:
+            self._read(path)
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError) as e:
+            # Optional extensions and exporter-specific metadata can also be malformed.
+            raise VrmError("The VRM contains malformed model data. Re-export the avatar and try again.") from e
+
+    def _read(self, path):
         self.path = path
         size = os.path.getsize(path)
         with open(path, "rb") as f:
@@ -193,21 +215,25 @@ class Vrm:
             if len(head) < 20 or head[:4] != b"glTF":
                 raise VrmError("This isn't a VRM file. VRM files are binary glTF; this one starts differently.")
             _magic, ver, _total, jl, jt = struct.unpack("<4sIII4s", head)
-            if ver != 2 or jt != b"JSON" or 20 + jl > size:
+            if ver != 2 or _total != size or jt != b"JSON" or jl % 4 or 20 + jl + 8 > size:
                 raise VrmError("This VRM file is damaged or incomplete. Try exporting it again.")
             try:
                 self.js = json.loads(f.read(jl))
-            except ValueError:
+            except (ValueError, UnicodeError, RecursionError):
                 raise VrmError("This VRM file is damaged or incomplete. Try exporting it again.")
             bh = f.read(8)
         bl = struct.unpack("<I", bh[:4])[0] if len(bh) == 8 else 0
-        if not bl or 28 + jl + bl > size + 3:
+        if not bl or bh[4:] != b"BIN\0" or bl % 4 or 28 + jl + bl > size:
             raise VrmError("This VRM file is cut short: its mesh data is missing. Try exporting it again.")
         # read whole, not mapped: Windows won't move or delete a file that is mapped
         self.bin = np.fromfile(path, np.uint8, min(bl, size - 28 - jl), offset=28 + jl)
         self.notes = []
         js = self.js
+        if not isinstance(js, dict):
+            raise VrmError("The VRM JSON is not an object.")
         ext = js.get("extensions", {})
+        if not isinstance(ext, dict):
+            raise VrmError("The VRM extensions must be an object.")
         self.v1 = ext.get("VRMC_vrm")
         self.v0 = None if self.v1 else ext.get("VRM")
         if not self.v1 and not self.v0:
@@ -217,6 +243,7 @@ class Vrm:
         for e in ("EXT_meshopt_compression", "KHR_draco_mesh_compression"):
             if e in js.get("extensionsRequired", []):
                 raise VrmError(f"This VRM is compressed ({e}), which the app can't unpack yet. Export it without mesh compression.")
+        self._structure()
         self.names = [n.get("name", "") for n in js["nodes"]]
         if self.v0:  # 0.x models face the other way: one turned node above everything makes them equal
             sc = js["scenes"][js.get("scene", 0)]
@@ -229,38 +256,236 @@ class Vrm:
         self.human = self._human()
         self._parts()
         self._weights()
-        self.springs, self.colliders = self._springs()
+        try:
+            self.springs, self.colliders = self._springs()
+            self._check_springs()
+        except (IndexError, KeyError, TypeError, ValueError, VrmError, OverflowError, AttributeError):
+            self.notes.append("Some spring bone or collider data is invalid; authored spring motion is disabled. The app can still add its automatic chains.")
+            self.springs, self.colliders = [], []
         self.blink = self._binds(("blink",), ("blinkLeft", "blinkRight"), ("blink_l", "blink_r"), [
             "fce_blink_both", "blink", "blink_both", "vrc.blink", "eyes_closed", "eyeclose", "eyesclosed", "まばたき",
             "fcl_eye_close", "fcl_all_close"], ("eyeblinkleft", "eyeblinkright"))
         self.aa = self._binds(("aa", "a"), (), (), ["vrc.v_aa", "v_aa", "fcl_mth_a", "あ", "jawopen", "mouthopen", "mouth_open", "aa"], ())
-        self.face = self._face()
+        self._studio_poses = above_neutral(discover(self), self.default_shapes())
+        self._vowel_jaw_fallback = not self.aa and bool(self._studio_poses.get("VisOpen"))
+        if self._vowel_jaw_fallback:
+            self.aa = self._studio_poses["VisOpen"]
+        legacy_face = self._face()
+        self._enhanced_blink = False
+        if not self.blink:
+            for names,pair in ((["eyes_blink"],("eyes_blink_l","eyes_blink_r")),
+                               ([],("vrc.blink_left","vrc.blink_right"))):
+                self.blink=self._binds((),(),(),names,pair)
+                if self.blink:self._enhanced_blink=True;break
+        self.face = self._face(enhanced=True)
+        self._enhanced_face = self.face != legacy_face
+        # Full poses: optional new runtime takes a restrained convex share, never three
+        # independent phoneme guesses. Older MFAC readers ignore these names.
+        if all(k in self._studio_poses for k in MOUTH):
+            self.face.extend((k, self._studio_poses[k], "") for k in MOUTH)
+
+    def expression_preview_bindings(self):
+        """Source mesh, source target, authored weight above the saved neutral."""
+        return self._studio_poses
 
     # ---------------------------------------------------------------- basics
+    @staticmethod
+    def _index(value, items, label):
+        if type(value) is not int or not 0 <= value < len(items):
+            raise VrmError(f"{label}: invalid reference {value!r}. Re-export the VRM.")
+        return value
+
+    @staticmethod
+    def _uint(value, label):
+        if type(value) is not int or value < 0:
+            raise VrmError(f"{label}: expected a nonnegative integer.")
+        return value
+
+    def _view_spec(self, vi, off, count, dt, n, *, packed=False):
+        vs = self.js.get("bufferViews", [])
+        v = vs[self._index(vi, vs, "Buffer view")]
+        base = self._uint(v.get("byteOffset", 0), "Buffer offset")
+        length = self._uint(v.get("byteLength"), "Buffer length")
+        off = self._uint(off, "Accessor offset")
+        count = self._uint(count, "Accessor count")
+        bufs = self.js.get("buffers", [])
+        bi = self._index(v.get("buffer", 0), bufs, "Buffer")
+        limit = self._uint(bufs[bi].get("byteLength"), "Buffer declared length")
+        width = dt.itemsize * n
+        stride = self._uint(v.get("byteStride", width), "Buffer stride")
+        if (bi != 0 or "uri" in bufs[bi] or limit > len(self.bin) or base + length > limit
+                or stride < width or stride % dt.itemsize or (packed and stride != width)
+                or (base + off) % dt.itemsize or off > length
+                or (count and off + (count - 1) * stride + width > length)):
+            raise VrmError(f"Buffer view {vi} has invalid bounds, alignment or stride. Re-export the VRM.")
+        return base + off, stride
+
     def accessor(self, i):
-        a = self.js["accessors"][i]
-        dt, n = np.dtype(DTYPES[a["componentType"]]), WIDTH[a["type"]]
-
-        def view(vi, off, count, dt, n):
-            v = self.js["bufferViews"][vi]
-            o = v.get("byteOffset", 0) + off
-            st = v.get("byteStride", 0) or dt.itemsize * n
-            raw = np.asarray(self.bin[o:o + (count - 1) * st + dt.itemsize * n])
-            if st == dt.itemsize * n:
-                return raw.view(dt).reshape(count, n)
-            return np.lib.stride_tricks.as_strided(raw, (count, dt.itemsize * n), (st, 1)).copy().view(dt).reshape(count, n)
-
-        c = a["count"]
-        out = view(a["bufferView"], a.get("byteOffset", 0), c, dt, n) if "bufferView" in a else np.zeros((c, n), dt)
+        ac = self.js.get("accessors", [])
+        a = ac[self._index(i, ac, "Accessor")]
+        try:
+            dt, n = np.dtype(DTYPES[a["componentType"]]).newbyteorder("<"), WIDTH[a["type"]]
+        except (KeyError, TypeError):
+            raise VrmError(f"Accessor {i} has an unsupported component type or shape.")
+        c = self._uint(a.get("count"), f"Accessor {i} count")
+        if not c:
+            raise VrmError(f"Accessor {i} is empty.")
+        # Small-component matrices have glTF per-column padding, which this pipeline cannot decode.
+        if a["type"].startswith("MAT") and dt.itemsize < 4:
+            raise VrmError(f"Accessor {i} has unsupported packed matrix components.")
+        def view(vi, off, count, dt, n, packed=False):
+            o, st = self._view_spec(vi, off, count, dt, n, packed=packed)
+            # ndarray validates the actual buffer span; never create an unchecked as_strided view.
+            return np.ndarray((count, n), dtype=dt, buffer=self.bin, offset=o,
+                              strides=(st, dt.itemsize))
+        if "bufferView" in a:
+            out = view(a["bufferView"], a.get("byteOffset", 0), c, dt, n)
+        else:
+            # Sparse/base-zero accessors have no input-byte bound; cap materialized allocation.
+            if c * n * dt.itemsize > min(512 * 1024 * 1024, max(64 * 1024 * 1024, len(self.bin) * 16)):
+                raise VrmError(f"Accessor {i} would allocate an unreasonable amount of memory.")
+            out = np.zeros((c, n), dt)
         sp = a.get("sparse")
         if sp:
+            sc = self._uint(sp.get("count"), "Sparse count")
+            if not 0 < sc <= c or sp["indices"].get("componentType") not in (5121, 5123, 5125):
+                raise VrmError(f"Accessor {i} has invalid sparse indices or count.")
+            ix = view(sp["indices"]["bufferView"], sp["indices"].get("byteOffset", 0), sc,
+                      np.dtype(DTYPES[sp["indices"]["componentType"]]).newbyteorder("<"), 1, True).ravel()
+            if int(ix[-1]) >= c or np.any(ix[1:] <= ix[:-1]):
+                raise VrmError(f"Accessor {i} has out-of-range or unordered sparse indices.")
             out = np.array(out)
-            ix = view(sp["indices"]["bufferView"], sp["indices"].get("byteOffset", 0), sp["count"],
-                      np.dtype(DTYPES[sp["indices"]["componentType"]]), 1).ravel()
-            out[ix] = view(sp["values"]["bufferView"], sp["values"].get("byteOffset", 0), sp["count"], dt, n)
-        if a.get("normalized") and dt != np.float32:
+            out[ix] = view(sp["values"]["bufferView"], sp["values"].get("byteOffset", 0), sc, dt, n, True)
+        if a.get("normalized") and dt.kind in "iu":
             out = np.maximum(out.astype(np.float32) / np.iinfo(dt).max, -1.0)
         return out
+
+    def _structure(self):
+        js = self.js
+        if not isinstance(js, dict):
+            raise VrmError("The VRM JSON is not an object.")
+        nodes = js.get("nodes", [])
+        scenes = js.get("scenes", [])
+        meshes = js.get("meshes", [])
+        skins = js.get("skins", [])
+        ac = js.get("accessors", [])
+        mats = js.get("materials", [])
+        for label in ("nodes", "scenes", "meshes", "skins", "accessors", "materials",
+                      "buffers", "bufferViews", "images", "textures", "samplers"):
+            items = js.get(label, [])
+            if not isinstance(items, list) or any(not isinstance(x, dict) for x in items):
+                raise VrmError(f"The VRM {label} field must be an array of objects.")
+        parents = {}
+        for i, n in enumerate(nodes):
+            for c in n.get("children", []):
+                self._index(c, nodes, f"Node {i} child")
+                if c in parents:
+                    raise VrmError(f"Node {c} has multiple parent references.")
+                parents[c] = i
+            for key, width in (("matrix", 16), ("rotation", 4), ("scale", 3), ("translation", 3)):
+                if key in n:
+                    a = np.asarray(n[key])
+                    if a.shape != (width,) or a.dtype.kind not in "iuf" or not np.isfinite(a).all():
+                        raise VrmError(f"Node {i} has an invalid {key} transform.")
+            if "mesh" in n:
+                self._index(n["mesh"], meshes, f"Node {i} mesh")
+            if "skin" in n:
+                self._index(n["skin"], skins, f"Node {i} skin")
+        scene = scenes[self._index(js.get("scene", 0), scenes, "Scene")]
+        roots = scene.get("nodes", [])
+        if not isinstance(roots, list) or not roots:
+            raise VrmError("The active VRM scene has no root nodes.")
+        for ri in roots:
+            self._index(ri, nodes, "Scene root")
+            if ri in parents:
+                raise VrmError(f"Scene root {ri} already has a parent.")
+        for i, skin in enumerate(skins):
+            joints = skin.get("joints", [])
+            for j in joints:
+                self._index(j, nodes, f"Skin {i} joint")
+            if not joints or len(set(joints)) != len(joints):
+                raise VrmError(f"Skin {i} has no joints or duplicate joint references.")
+            if "skeleton" in skin:
+                self._index(skin["skeleton"], nodes, f"Skin {i} skeleton")
+            if "inverseBindMatrices" in skin:
+                ai = self._index(skin["inverseBindMatrices"], ac, f"Skin {i} inverse bind matrices")
+                if ac[ai].get("type") != "MAT4" or ac[ai].get("componentType") != 5126:
+                    raise VrmError(f"Skin {i} inverse bind matrices must be float MAT4 values.")
+                ib = self.accessor(ai)
+                if ib.shape != (len(joints), 16) or not np.isfinite(ib).all():
+                    raise VrmError(f"Skin {i} has invalid inverse bind matrices.")
+        for mi, mesh in enumerate(meshes):
+            for pi, prim in enumerate(mesh.get("primitives", [])):
+                at = prim.get("attributes", {})
+                for key, ai in at.items():
+                    self._index(ai, ac, f"Mesh {mi}.{pi} {key}")
+                    # Validate each referenced stream, not just positions/weights.
+                    if key != "POSITION" and not key.startswith(("JOINTS_", "WEIGHTS_")):
+                        self.accessor(ai)
+                if "indices" in prim:
+                    idx = self.accessor(prim["indices"])
+                    if idx.shape[1] != 1 or idx.dtype.kind != "u" or "POSITION" not in at or int(idx.max()) >= ac[at["POSITION"]]["count"]:
+                        raise VrmError(f"Mesh {mi}.{pi} has invalid triangle indices.")
+                if "material" in prim:
+                    self._index(prim["material"], mats, "Material")
+                if "POSITION" in at:
+                    pos = self.accessor(at["POSITION"])
+                    for target in prim.get("targets", []):
+                        for key, ai in target.items():
+                            delta = self.accessor(ai)
+                            if key in ("POSITION", "NORMAL", "TANGENT") and (
+                                delta.shape != (len(pos), 3) or not np.isfinite(delta).all()
+                            ):
+                                raise VrmError(f"Mesh {mi}.{pi} has invalid {key} morph target data.")
+                    if pos.shape[1] != 3 or not np.isfinite(pos).all():
+                        raise VrmError(f"Mesh {mi}.{pi} contains invalid positions.")
+                    for key, ai in at.items():
+                        if ac[ai]["count"] != len(pos):
+                            raise VrmError(f"Mesh {mi}.{pi} {key} has a different vertex count.")
+        for i, im in enumerate(js.get("images", [])):
+            if "bufferView" in im:
+                self._view_spec(im["bufferView"], 0, 1, np.dtype(np.uint8), 1)
+        for i, t in enumerate(js.get("textures", [])):
+            if "source" in t:
+                self._index(t["source"], js.get("images", []), f"Texture {i} image")
+            webp = t.get("extensions", {}).get("EXT_texture_webp")
+            if webp is not None:
+                self._index(webp.get("source"), js.get("images", []), f"Texture {i} WebP image")
+            if "sampler" in t:
+                self._index(t["sampler"], js.get("samplers", []), f"Texture {i} sampler")
+        for mi, m in enumerate(mats):
+            pbr = m.get("pbrMetallicRoughness", {})
+            for owner, key in ((pbr, "baseColorTexture"), (pbr, "metallicRoughnessTexture"),
+                               (m, "normalTexture"), (m, "emissiveTexture"), (m, "occlusionTexture")):
+                if key in owner:
+                    ref = owner[key]
+                    self._index(ref.get("index") if isinstance(ref, dict) else None,
+                                js.get("textures", []), f"Material {mi} {key}")
+        if len(skins) > 1:
+            self.notes.append("This avatar uses multiple skins. Check clothing fit and separate armatures after conversion.")
+        if any(m.get("alphaMode", "OPAQUE") != "OPAQUE" for m in mats):
+            self.notes.append("Transparent or cutout materials may look different after conversion.")
+        if len(self.bin) > 256 * 1024 * 1024:
+            self.notes.append("This is a large avatar; conversion and textures may need substantial memory.")
+
+    def _check_springs(self):
+        for c in self.colliders:
+            if c is None:
+                continue
+            self._index(c["node"], self.nodes, "Collider node")
+            if len(c["a"]) != 3 or len(c["b"]) != 3 or not np.isfinite([*c["a"], *c["b"], c["r"]]).all() or c["r"] < 0:
+                raise VrmError("Invalid collider parameters.")
+        for chain in self.springs:
+            if chain["center"] is not None:
+                self._index(chain["center"], self.nodes, "Spring center")
+            for i in chain["colliders"]:
+                self._index(i, self.colliders, "Spring collider")
+            for j in chain["joints"]:
+                self._index(j["node"], self.nodes, "Spring joint")
+                if j["tail"] is not None:
+                    self._index(j["tail"], self.nodes, "Spring tail")
+                if len(j["gdir"]) != 3 or not np.isfinite([j["stiff"], j["drag"], j["gpow"], j["hit"], j["limit"], *j["gdir"]]).all() or j["hit"] < 0:
+                    raise VrmError("Invalid spring parameters.")
 
     def pos(self, node):
         """A node's place in glTF space (Y up)."""
@@ -292,10 +517,17 @@ class Vrm:
                 if m:  # 0.x counts the thumb's joints one further out than 1.0
                     k = m.group(1) + "Thumb" + {"Proximal": "Metacarpal", "Intermediate": "Proximal"}[m.group(2)]
                 out[k] = b.get("node")
-        out = {k: v for k, v in out.items() if isinstance(v, int) and 0 <= v < len(self.nodes)}
+        # VRM 0.x gets a synthetic turn node above the scene. Never accept its new
+        # index as a bone that was present in the source file.
+        source_count = len(self.nodes) - int(bool(self.v0))
+        for k, v in out.items():
+            if type(v) is not int or not 0 <= v < source_count:
+                raise VrmError(f"Humanoid bone {k} refers to an invalid node. Check the humanoid mapping.")
         gone = [k for k in REQUIRED if k not in out]
         if gone:
             raise VrmError("The VRM doesn't say which bones are: " + ", ".join(gone) + ". Set up the humanoid bones and export again.")
+        if len(set(out.values())) != len(out):
+            raise VrmError("Multiple humanoid roles use the same bone. Check the humanoid mapping.")
         return out
 
     # ---------------------------------------------------------------- parts and materials
@@ -328,7 +560,8 @@ class Vrm:
     def texture(self, info):
         if not info or "index" not in info:
             return None
-        t = self.js["textures"][info["index"]]
+        textures = self.js.get("textures", [])
+        t = textures[self._index(info["index"], textures, "Material texture")]
         src = t.get("source")
         for e in ("EXT_texture_webp",):
             src = t.get("extensions", {}).get(e, {}).get("source", src)
@@ -355,17 +588,18 @@ class Vrm:
         props = (self.v0 or {}).get("materialProperties") or []
         if i < len(props):  # 0.x keeps the MToon originals here; the plain glTF fields can be left empty
             tp, vp = props[i].get("textureProperties", {}), props[i].get("vectorProperties", {})
-            if out["base"] is None and isinstance(tp.get("_MainTex"), int):
+            if out["base"] is None and tp.get("_MainTex") not in (None, -1):
                 out["base"] = self.texture({"index": tp["_MainTex"]})
-            if out["normal"] is None and isinstance(tp.get("_BumpMap"), int):
+            if out["normal"] is None and tp.get("_BumpMap") not in (None, -1):
                 out["normal"] = self.texture({"index": tp["_BumpMap"]})
-            if out["glow"] is None and isinstance(tp.get("_EmissionMap"), int):
+            if out["glow"] is None and tp.get("_EmissionMap") not in (None, -1):
                 out["glow"] = self.texture({"index": tp["_EmissionMap"]})
                 out["glow_factor"] = (vp.get("_EmissionColor") or [0, 0, 0])[:3]
         return out
 
     def image_bytes(self, i):
-        im = self.js["images"][i]
+        images = self.js.get("images", [])
+        im = images[self._index(i, images, "Image")]
         if "bufferView" not in im:
             raise VrmError("This VRM points at texture files outside itself. Export it with the textures included.")
         v = self.js["bufferViews"][im["bufferView"]]
@@ -397,11 +631,23 @@ class Vrm:
                 if "skin" not in self.nodes[u]:
                     continue
                 joints = np.array(self.js["skins"][self.nodes[u]["skin"]]["joints"])
+                total = np.zeros(self.js["accessors"][at["POSITION"]]["count"], float)
                 for s in range(4):
-                    if f"JOINTS_{s}" in at and f"WEIGHTS_{s}" in at:
-                        j = self.accessor(at[f"JOINTS_{s}"]).astype(np.int64).ravel()
-                        g = self.accessor(at[f"WEIGHTS_{s}"]).astype(np.float64).ravel()
-                        np.add.at(w, joints[np.minimum(j, len(joints) - 1)], g)
+                    jk, wk = f"JOINTS_{s}", f"WEIGHTS_{s}"
+                    if (jk in at) != (wk in at):
+                        raise VrmError(f"Part {p['id']} has unmatched {jk}/{wk} attributes.")
+                    if jk in at:
+                        ja, ga = self.accessor(at[jk]), self.accessor(at[wk])
+                        if ja.shape != ga.shape or ja.shape != (len(total), 4) or ja.dtype.kind != "u":
+                            raise VrmError(f"Part {p['id']} has malformed skin attributes.")
+                        if np.any(ja >= len(joints)) or not np.isfinite(ga).all() or np.any(ga < 0):
+                            raise VrmError(f"Part {p['id']} has invalid joint indices or weights.")
+                        total += ga.sum(axis=1)
+                        np.add.at(w, joints[ja.astype(np.int64).ravel()], ga.astype(np.float64).ravel())
+                if np.any(total <= 1e-8):
+                    self.notes.append(f"Part {p['id']} has unweighted vertices; check attachment and fit.")
+                if np.any((total > 1e-8) & (np.abs(total - 1) > .02)):
+                    self.notes.append(f"Part {p['id']} has non-normalized skin weights; check deformation.")
             self.part_weight[p["id"]] = w
         self.own = sum(self.part_weight.values())
         self.total = np.zeros(n)
@@ -456,6 +702,8 @@ class Vrm:
     # ---------------------------------------------------------------- springs, in one form for both versions
     def _springs(self):
         chains, cols = [], []
+        def groups_for(refs, groups):
+            return [c for g in refs for c in groups[self._index(g, groups, "Spring collider group")]]
         if self.v1:
             sb = self.js.get("extensions", {}).get("VRMC_springBone") or {}
             for c in sb.get("colliders", []):
@@ -466,8 +714,10 @@ class Vrm:
             groups = [g.get("colliders", []) for g in sb.get("colliderGroups", [])]
             for sp in sb.get("springs", []):
                 js = sp.get("joints", [])
+                for j in js:
+                    self._index(j.get("node"), self.nodes, "Spring joint")
                 label = sp.get("name", "").split("]")[-1].strip()
-                chains.append(dict(label=label, center=sp.get("center"), colliders=[c for g in sp.get("colliderGroups") or [] if g < len(groups) for c in groups[g]],
+                chains.append(dict(label=label, center=sp.get("center"), colliders=groups_for(sp.get("colliderGroups") or [], groups),
                                    joints=[dict(node=a["node"], tail=b["node"], stiff=float(a.get("stiffness", 1)), drag=float(a.get("dragForce", 0.5)),
                                                 gpow=float(a.get("gravityPower", 0)), gdir=a.get("gravityDir", [0, -1, 0]), hit=float(a.get("hitRadius", 0)),
                                                 limit=self._limit(a)) for a, b in zip(js, js[1:])]))
@@ -488,6 +738,7 @@ class Vrm:
                             gdir=[gd.get("x", 0), gd.get("y", -1), gd.get("z", 0)], hit=float(g.get("hitRadius", 0.02)), limit=0.0)
                 ctr = g.get("center", -1)
                 for root in g.get("bones", []):
+                    self._index(root, range(len(self.nodes) - 1), "Spring root")
                     todo = [root]
                     while todo:
                         x, js = todo.pop(), []
@@ -499,7 +750,7 @@ class Vrm:
                             todo += ks[1:]
                             x = ks[0]
                         chains.append(dict(label=g.get("comment", ""), center=ctr if ctr >= 0 else None,
-                                           colliders=[c for k in g.get("colliderGroups", []) if k < len(groups) for c in groups[k]], joints=js))
+                                           colliders=groups_for(g.get("colliderGroups", []), groups), joints=js))
         for c in chains:
             if c["joints"]:
                 r = c["joints"][0]["node"]
@@ -594,10 +845,10 @@ class Vrm:
             if not any(self.total[i] > 0 for i in js):
                 continue
             ends = [self.pos(i) for i in js] + [self.pos(j["tail"]) for j in c["joints"][-1:] if j["tail"] is not None]
-            out.append(dict(id=str(js[0]), name=self.names[js[0]] or c["label"] or f"Bone {js[0]}", kind=c["kind"], joints=len(js), how=c.get("how", "file"),
+            out.append(dict(id=str(js[0]), name=self.names[js[0]] or c["label"] or f"Bone {js[0]}", kind=c["kind"], joints=len(js), joint_nodes=js, joint_tails=[j["tail"] for j in c["joints"]], how=c.get("how", "file"),
                             size=round(float(sum(np.linalg.norm(b - a) for a, b in zip(ends, ends[1:]))), 3), bones=[i for i in self.subtree(js[0]) if self.own[i] > 0]))
         for i, far in self.loose():
-            out.append(dict(id=str(i), name=self.names[i] or f"Bone {i}", kind=None, joints=0, how="none", size=round(far, 3), bones=[x for x in self.subtree(i) if self.own[x] > 0]))
+            out.append(dict(id=str(i), name=self.names[i] or f"Bone {i}", kind=None, joints=0, joint_nodes=[], joint_tails=[], how="none", size=round(far, 3), bones=[x for x in self.subtree(i) if self.own[x] > 0]))
         return out
 
     def borrow_springs(self, other):
@@ -649,28 +900,39 @@ class Vrm:
 
     def _binds(self, one, pair1, pair0, by_name, name_pair):
         """[(mesh, target, weight)] of an expression; when the file's list is empty, by the shape's name."""
+        def valid(m,t,w,unit):
+            return (type(m) is int and m in self.mesh_nodes and type(t) is int and t >= 0 and
+                    any(t < len(p.get("targets", [])) and "POSITION" in p["targets"][t] for p in self.js["meshes"][m]["primitives"])
+                    and type(w) in (int,float) and math.isfinite(w) and 0 < w <= unit)
         out = []
         if self.v1:
             ex = self.v1.get("expressions", {})
-            ex = {**ex.get("custom", {}), **ex.get("preset", {})}
-            for k in [x for x in one if x in ex][:1] or pair1:
-                for b in ex.get(k, {}).get("morphTargetBinds", []):
-                    if "mesh" in self.nodes[b["node"]]:
-                        out.append((self.nodes[b["node"]]["mesh"], b["index"], float(b.get("weight", 1))))
-            if not out:
-                for k in pair1:
-                    for b in ex.get(k, {}).get("morphTargetBinds", []):
-                        if "mesh" in self.nodes[b["node"]]:
-                            out.append((self.nodes[b["node"]]["mesh"], b["index"], float(b.get("weight", 1))))
+            ex = {k:v for kind in ("custom","preset") for k,v in (ex[kind].items() if isinstance(ex,dict) and isinstance(ex.get(kind),dict) else [])}
+            for names in (one, pair1):
+                for k in names:
+                    g = ex.get(k)
+                    inst = {}
+                    for b in g.get("morphTargetBinds", []) or [] if isinstance(g,dict) else ():
+                        if not isinstance(b, dict): continue
+                        n,t,w = b.get("node"),b.get("index"),b.get("weight",1)
+                        if type(n) is not int or not 0 <= n < len(self.nodes): continue
+                        m = self.nodes[n].get("mesh")
+                        if valid(m,t,w,1): inst.setdefault((m,t),{})[n] = float(w)
+                    out.extend((m,t,next(iter(ws.values()))) for (m,t),ws in inst.items()
+                               if set(ws) == set(self.mesh_nodes[m]) and len(set(ws.values())) == 1)
+                    if names is one and out: break
+                if out: break
         else:
             gs = (self.v0.get("blendShapeMaster") or {}).get("blendShapeGroups", [])
             for names in (one, pair0):
-                for g in gs:
-                    if str(g.get("presetName", "")).lower() in names and not (names is one and out):
-                        out += [(b["mesh"], b["index"], float(b.get("weight", 100)) / 100) for b in g.get("binds", [])]
-                if out:
-                    break
-        out = [(m, t, w) for m, t, w in out if m in self.mesh_nodes and t < len(self.js["meshes"][m]["primitives"][0].get("targets", []))]
+                for g in gs or []:
+                    if not isinstance(g,dict) or str(g.get("presetName", "")).lower() not in names: continue
+                    for b in g.get("binds", []) or []:
+                        if not isinstance(b,dict): continue
+                        m,t,w = b.get("mesh"), b.get("index"), b.get("weight",100)
+                        if valid(m,t,w,100): out.append((m,t,float(w)/100))
+                    if names is one and out: break
+                if out: break
         if out:
             return out
         for mi in self.mesh_nodes:
@@ -682,7 +944,7 @@ class Vrm:
                 out += [(mi, low.index(n), 1.0) for n in name_pair]
         return out
 
-    def _face(self):
+    def _face(self, enhanced=False):
         """[(movement, [(mesh, target, weight)], half)]: half is '<' or '>' when only the character's left or right half of a
         two-sided shape counts, else ''."""
         have = {mi: {} for mi in self.mesh_nodes}
@@ -703,6 +965,7 @@ class Vrm:
 
         out = []
         for mv, names in FACE:
+            if enhanced:names=names+FACE_EXTRA.get(mv,[])
             if mv in ONE_SIDED:
                 b = look(names) or self._binds(presets[mv], (), (), [], ())
                 if b:
@@ -827,9 +1090,9 @@ class Vrm:
         return float(a[y, x].mean()) / 255
 
     # ---------------------------------------------------------------- writing a cut-down copy
-    def write_copy(self, out, hidden=(), for_blender=True, cut=None):
+    def write_copy(self, out, hidden=(), for_blender=True, cut=None, expression_preview=True):
         """The same model without what isn't needed. For Blender: numbered names, one material per part, no
-        textures, only the face shapes that are used. For the preview: textures and materials, no shapes, body sliders as they
+        textures, only the face shapes that are used. For the preview: textures, materials, compact geometric expressions and body sliders as they
         are saved.
         cut = {part: [a triangle of each loose piece to leave out]}."""
         js = self.js
@@ -840,6 +1103,16 @@ class Vrm:
                 keep_t.setdefault(m, set()).add(t)
             for m, d in defaults.items():
                 keep_t.setdefault(m, set()).update(d)
+        studio = self.expression_preview_bindings() if expression_preview and not for_blender else {}
+        # Limit morph texture growth. A binding is exported in full or not at all, never as a partial emotion.
+        for key, binds in list(studio.items()):
+            new = {}
+            for m, t, _ in binds:
+                new.setdefault(m, set()).add(t)
+            if any(len(keep_t.get(m, set()) | ts) > 32 for m, ts in new.items()):
+                studio = {k: b for k, b in studio.items() if k != key}
+                continue
+            for m, ts in new.items(): keep_t.setdefault(m, set()).update(ts)
         ids = {p["id"]: p for p in self.parts}
         acc_map, accessors, bv_map, views, blobs, pos = {}, [], {}, [], [], 0
 
@@ -876,6 +1149,19 @@ class Vrm:
                 accessors.append(a)
             return acc_map[i]
 
+        zero = {}
+        def empty_delta(p):
+            count = js["accessors"][p["attributes"]["POSITION"]]["count"]
+            if count not in zero:
+                # A glTF accessor without a bufferView is initialized with zeros (no big zero buffers).
+                zero[count] = len(accessors)
+                accessors.append({"componentType":5126, "count":count, "type":"VEC3", "min":[0.,0.,0.], "max":[0.,0.,0.]})
+            return zero[count]
+        def targets(p, order):
+            src = p.get("targets", [])
+            return [{"POSITION": acc(src[t]["POSITION"]) if t < len(src) and "POSITION" in src[t] else empty_delta(p)}
+                    for t in order]
+
         slid = {}
 
         def with_sliders(mi, p, q):
@@ -899,10 +1185,23 @@ class Vrm:
                 q["attributes"][k] = slid[key]
 
         materials = [] if for_blender else [{k: v for k, v in m.items() if k not in ("extras",)} for m in js.get("materials", [])]
+        props = (self.v0 or {}).get("materialProperties") or []
         for i, m in enumerate(materials):
-            old = (((self.v0 or {}).get("materialProperties") or [{}] * (i + 1))[i:i + 1] or [{}])[0].get("textureProperties", {}).get("_EmissionMap")
-            if "emissiveTexture" not in m and isinstance(old, int):  # so that the window can show it
-                m["emissiveTexture"], m["emissiveFactor"] = {"index": old}, [min(1.0, max(0.0, float(c))) for c in self.material(i)["glow_factor"]]
+            # Match the converter: prefer authored glTF bindings, including texture transforms/scale;
+            # VRM 0.x MToon may instead carry these bindings only in its legacy property table.
+            legacy = props[i].get("textureProperties", {}) if i < len(props) else {}
+            for key, slot in (("_MainTex", "baseColorTexture"), ("_BumpMap", "normalTexture"), ("_EmissionMap", "emissiveTexture")):
+                idx = legacy.get(key)
+                if type(idx) is not int or not 0 <= idx < len(js.get("textures", [])):
+                    continue
+                if key == "_MainTex":
+                    pbr = m.get("pbrMetallicRoughness", {})
+                    if slot not in pbr:
+                        m["pbrMetallicRoughness"] = dict(pbr, baseColorTexture={"index": idx})
+                elif slot not in m:
+                    m[slot] = {"index": idx}
+                    if key == "_EmissionMap":
+                        m["emissiveFactor"] = [min(1.0, max(0.0, float(c))) for c in self.material(i)["glow_factor"]]
             m["extensions"] = {k: v for k, v in m.get("extensions", {}).items() if k in ("KHR_materials_unlit", "KHR_materials_emissive_strength")}
         meshes, mesh_map = [], {}
         for mi in self.mesh_nodes:
@@ -929,16 +1228,16 @@ class Vrm:
                 if for_blender:
                     q["material"] = len(materials)
                     materials.append({"name": f"p{pid}"})
-                    if order and p.get("targets"):
-                        q["targets"] = [{"POSITION": acc(p["targets"][t]["POSITION"])} for t in order if "POSITION" in p["targets"][t]]
-                        if len(q["targets"]) != len(order):
-                            q["targets"] = []
+                    if order:
+                        q["targets"] = targets(p, order)
                 else:
                     if "material" in p:
                         q["material"] = p["material"]
                     q["extras"] = {"part": pid}
                     if mi in defaults:
                         with_sliders(mi, p, q)
+                    if order:
+                        q["targets"] = targets(p, order)
                 if not q.get("targets", 1):
                     q.pop("targets")
                 prims.append(q)
@@ -946,7 +1245,12 @@ class Vrm:
                 mesh_map[mi] = len(meshes)
                 nm = {"name": f"m{mi:03d}", "primitives": prims}
                 if order and all("targets" in q for q in prims):
-                    nm["extras"] = {"targetNames": [f"k{t:04d}" for t in order]}
+                    nm["extras"] = {"targetNames": [f"k{t:04d}" if for_blender else f"si_{t}" for t in order]}
+                    if not for_blender:
+                        nm["weights"] = [0.0] * len(order)
+                        nm["extras"]["standinExpressions"] = {
+                            k: [[order.index(t), w] for m,t,w in binds if m==mi] for k,binds in studio.items() if any(m==mi for m,t,w in binds)}
+                        nm["extras"]["standinExpressionKinds"] = {k: self._studio_pose_kinds[k] for k in nm["extras"]["standinExpressions"]}
                 else:
                     for q in prims:
                         q.pop("targets", None)
@@ -991,6 +1295,9 @@ class Vrm:
                 main["joints"] += need
         g = {"asset": {"version": "2.0", "generator": "StandIn"}, "scene": 0, "scenes": [{"nodes": js["scenes"][js.get("scene", 0)]["nodes"]}],
              "nodes": nodes, "meshes": meshes, "accessors": accessors, "materials": materials}
+        if not for_blender and expression_preview:
+            # Original node indices are retained. Helps the viewer avoid rotating a shared arm/hand for a wing.
+            g["asset"]["extras"] = {"standinHumanoid": {k:i for k,i in self.human.items() if type(i) is int and 0 <= i < len(nodes)}}
         if skins:
             g["skins"] = skins
         used = sorted({"KHR_texture_transform"}.union(*(m.get("extensions", {}) for m in materials))) if materials else []
@@ -1016,6 +1323,12 @@ class Vrm:
 
     # ---------------------------------------------------------------- what the app shows
     def summary(self):
+        try:
+            return self._summary()
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError, OverflowError) as e:
+            raise VrmError("The VRM has malformed metadata, mesh or material properties. Re-export the avatar and try again.") from e
+
+    def _summary(self):
         meta = (self.v1 or self.v0).get("meta", {}) or {}
         if self.v1:
             lic = dict(title=meta.get("name", ""), author=", ".join(meta.get("authors", [])), modify=meta.get("modification", "prohibited"),
@@ -1040,10 +1353,13 @@ class Vrm:
                     parts=[{k: p[k] for k in ("id", "name", "material", "material_name", "tris", "skinned")} for p in self.parts], materials=mats,
                     found=dict(legs=legs["left"][1], leg_bones=[self.names[i] for i in legs["left"][0]], swing=kinds, eyes=len(self.eyes()),
                                blink=bool(self.blink), jaw="bone" if self.jaw() is not None else "shape" if self.aa else "none",
-                               face=[m for m, _, _ in self.face], fingers=sum("Thumb" in k or any(f in k for f in ("Index", "Middle", "Ring", "Little")) for k in self.human),
+                               viseme_jaw=self._vowel_jaw_fallback and self.jaw() is None,
+                               native_alias_blink=self._enhanced_blink, native_alias_face=self._enhanced_face, authored_crease_groups=source_has_creases(self),
+                               viseme_spread_ee=any(self.target_names(m)[t].lower()=="viseme_ee" for m,t,w in self._studio_poses.get("VisSpread",[])), face=[m for m, _, _ in self.face], fingers=sum("Thumb" in k or any(f in k for f in ("Index", "Middle", "Ring", "Little")) for k in self.human),
                                wings="wrist" if self.hand_wings() else "back" if any(c["kind"] == 4 for c in self.springs) else "",
                                glow=any(m["glow"] for m in mats), normals=any(m["normal"] for m in mats)),
-                    clear=self.clear_layers(), chains=chains, notes=sorted(set(self.notes)), format=INFO_FORMAT)
+                    clear=self.clear_layers(), chains=chains, notes=sorted(set(self.notes)),
+                    preflight=dict(warnings=sorted(set(self.notes)), info=dict(vertices=sum(self.js["accessors"][p["attributes"]["POSITION"]]["count"] for m in self.js.get("meshes", []) for p in m.get("primitives", []) if "POSITION" in p.get("attributes", {})), images=len(self.js.get("images", [])), binary_bytes=len(self.bin))), format=INFO_FORMAT)
 
 
 if __name__ == "__main__":

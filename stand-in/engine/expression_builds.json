@@ -1,0 +1,20 @@
+{
+  "bb2e2489e7c4b8440d437fcc620f8f0d991e89e8e607baafe330861dfe2f8c1e": [
+    "native_face_gain",
+    "native_face_mouth"
+  ],
+  "dcb3992e54fa5eed06cbdf3502785c320cb58d97d7ab9e199d83937f78fc4a40": [
+    "native_face_gain",
+    "native_face_mouth",
+    "native_viseme_mix",
+    "native_mood_ear_gain",
+    "native_mood_tail_gain"
+  ],
+  "0f54435859ce67ce5fd8083eeb05518458c99abb262494fd72b726af4acd7e06": [
+    "native_face_gain",
+    "native_face_mouth",
+    "native_viseme_mix",
+    "native_mood_ear_gain",
+    "native_mood_tail_gain"
+  ]
+}

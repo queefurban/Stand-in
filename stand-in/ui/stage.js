@@ -2,6 +2,8 @@
 import * as THREE from 'three';
 import { GLTFLoader } from '/ui/vendor/loaders/GLTFLoader.js';
 import { OrbitControls } from '/ui/vendor/controls/OrbitControls.js';
+import { roughness, tuneMaterial, setGlowMask, readSurface } from '/ui/preview-material.js';
+import { ExpressionPreview, emptyExpressionCapabilities } from '/ui/preview-expression.js';
 
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
 const ease = (k) => { k = Math.min(1, Math.max(0, k)); return k * k * (3 - 2 * k); };
@@ -65,22 +67,38 @@ export class Stage {
     requestAnimationFrame((t) => {
       this.queued = false;
       if (this.flags.walk && this.bones) { this.step(t / 1000); this.draw(); }
+      if (this.expressionPreview?.step(t)) this.draw();
+      if (this.portraitDirty) this.paintFrame();
       this.r.render(this.scene, this.cam);
     });
+  }
+
+  // A failed or superseded load must release its unsurfaced GPU resources, too.
+  resources(root) {
+    const owned = new Set();
+    root?.traverse(o => {
+      if (!o.isMesh) return;
+      owned.add(o.geometry);
+      if (o.skeleton) owned.add(o.skeleton);
+      for (const m of [].concat(o.material || [])) {
+        owned.add(m);
+        for (const v of Object.values(m)) if (v?.isTexture) owned.add(v);
+      }
+    });
+    return owned;
   }
 
   clear() {
     this.loads++;
     if (!this.model) return;
     this.scene.remove(this.model);
-    this.model.traverse((o) => {
-      if (!o.isMesh) return;
-      o.geometry.dispose();
-      for (const k of ['map', 'normalMap', 'emissiveMap']) o.material[k]?.dispose();
-      o.userData.glow0?.map?.dispose();
-      o.material.dispose();
-      o.skeleton?.dispose();
-    });
+    for (const item of this.resources(this.model)) this.owned?.add(item);
+    this.owned?.forEach(item=>item.dispose());
+    this.owned = null;
+    this.pictureJobs = null;
+    this.expressionPreview = null;
+    this.frameBounds = this.fitBounds = this.previewNodes = this.posed = null;
+    this.portraitDirty = false;
     this.model = this.bones = this.tint = null;
     this.meshes = [];
     this.floor.visible = false;
@@ -88,26 +106,73 @@ export class Stage {
   }
 
   // kind "source": the VRM as it came, with parts that can be hidden. "build": the model the game gets.
-  async show(url, { kind, sheets = {}, keepView = false }) {
+  async show(url, { kind, sheets = {}, keepView = false, normalStrength = 1 }) {
     const mine = ++this.loads;
-    const g = await new GLTFLoader().loadAsync(url);
-    const extra = {};
-    for (const [k, u] of Object.entries(sheets)) extra[k] = await this.texture(u, k !== 'normal');
-    if (mine !== this.loads) return false;
+    const loader = new GLTFLoader();
+    // The converter uses these normal/emission slots even on VRM/toon materials
+    // marked unlit. MeshBasicMaterial would silently throw them away.
+    if (kind === 'source') loader.register(parser => ({
+      name: 'StandInDraftMaterials',
+      beforeRoot() {
+        for (const m of parser.json.materials || []) if (m.extensions) delete m.extensions.KHR_materials_unlit;
+      },
+    }));
+    const g = await loader.loadAsync(url);
+    const owned = this.resources(g.scene), extra = {};
+    let surfaceIssue = null;
+    try {
+      for (const [k,u] of Object.entries(sheets)) {
+        if (mine !== this.loads) break;
+        if (k === 'surface') {
+          try { extra[k]=await readSurface(u); }
+          catch(e) { surfaceIssue='The converted surface sheet could not be read; shine is not shown.'; console.warn(surfaceIssue,e); }
+        } else extra[k]=await this.texture(u,k!=='normal');
+        if(extra[k]) owned.add(extra[k]);
+      }
+      if (mine !== this.loads) { owned.forEach(x=>x.dispose()); return false; }
+    } catch(e) {
+      owned.forEach(x=>x.dispose());
+      if (mine !== this.loads) return false;
+      throw e;
+    }
     this.clear();
+    this.owned = owned;
+    this.surfaceIssue = surfaceIssue;
+    this.pictureJobs = new Map();
     const root = new THREE.Group();
     root.add(g.scene);
     this.kind = kind;
+    this.sourceNormalStrength = normalStrength;
+    this.previewNodes = new Map();
+    this.posed = new Map();
+    if (kind==='source') g.scene.traverse(o=>{
+      const idx=g.parser.associations.get(o)?.nodes;
+      if (o.isBone && Number.isInteger(idx)) this.previewNodes.set(String(idx),o);
+    });
     this.meshes = [];
     g.scene.traverse((o) => {
       if (!o.isMesh) return;
       const m = o.material, link = g.parser.associations.get(m);
       o.material = new THREE.MeshStandardMaterial({
-        map: m.map || null, color: m.color, roughness: 0.82, metalness: 0, side: THREE.DoubleSide, normalMap: extra.normal || m.normalMap || null,
+        map: m.map || null, color: m.color, roughness: extra.surface ? 1 : roughness('normal'), roughnessMap: extra.surface || null, metalness: 0, side: THREE.DoubleSide, normalMap: extra.normal || m.normalMap || null,
         alphaTest: m.transparent ? 0.35 : m.alphaTest || 0,
         emissive: kind === 'build' ? (extra.glow ? 0xffffff : 0) : m.emissive || 0, emissiveMap: kind === 'build' ? extra.glow || null : m.emissiveMap || null,
         emissiveIntensity: 0,
       });
+      owned.add(o.material);
+      o.userData.baseColor = o.material.color.clone();
+      if (kind === 'source') {
+        o.userData.preview = tuneMaterial(o.material);
+        o.material.emissive.multiplyScalar(m.emissiveIntensity ?? 1);
+        o.userData.glow0 = { map:o.material.emissiveMap, color:o.material.emissive.clone() };
+      } else {
+        // The baked normal no longer has a glTF normalTexture entry, so the
+        // loader could not apply its derivative-tangent handedness correction.
+        o.material.normalScale.set(1,o.geometry.attributes.tangent ? 1 : -1);
+      }
+      // Preserve the authored strength and GLTFLoader's handedness on meshes without tangents.
+      if (kind === 'source') o.userData.normalBase = m.normalScale?.clone() ||
+        new THREE.Vector2(1, o.geometry.attributes.tangent ? 1 : -1);
       o.frustumCulled = false;
       o.userData.mat = link ? link.materials : -1;
       const part = o.geometry.userData.part ?? o.userData.part ?? null;
@@ -144,18 +209,79 @@ export class Stage {
     root.position.x -= mid;
     this.floor.visible = true;
     this.floor.scale.setScalar(h / 1.7);
-    if (!keepView || !this.height) {
-      const d = (h * 0.62) / Math.tan((this.cam.fov * Math.PI) / 360);
-      this.ctl.target.set(0, h * 0.5, 0);
-      this.cam.position.set(d * 0.3, h * 0.62, d * 0.96);
-    } else {
-      const k = h / this.height;
+    this.fitBounds=box.translate(root.position);
+    const oldH=this.height; this.height=h;
+    if (!keepView || !oldH) this.resetView(this.fitBounds);
+    else {
+      const k = h / oldH;
       this.ctl.target.multiplyScalar(k);
       this.cam.position.multiplyScalar(k);
     }
-    this.height = h;
+    this.expressionPreview=kind==='source' ? new ExpressionPreview(g,this.meshes,this.previewNodes,root,h) : null;
     this.ctl.update();
     this.apply();
+    return true;
+  }
+
+  measureVisibleBounds(limit=4000) {
+    this.model.updateMatrixWorld(true);
+    const box=new THREE.Box3(), v=new THREE.Vector3();
+    for(const o of this.meshes) {
+      if(!o.visible) continue;
+      const n=o.userData.points, step=Math.max(1,Math.floor(n/limit));
+      for(let i=0;i<n;i+=step) box.expandByPoint(o.getVertexPosition(i,v).applyMatrix4(o.matrixWorld));
+    }
+    return box;
+  }
+
+  fullAvatarView() {
+    if(!this.model || !(this.height>0)) return false;
+    // A deliberate one-shot fit, not a camera follow mode. Include the
+    // source's actual deformed geometry at the currently selected emotion,
+    // neutral and both animated wag directions; restore the exact pose.
+    const bounds=this.measureVisibleBounds();
+    if(this.kind==='source'&&this.expressionPreview?.state) {
+      this.expressionPreview.sampleMotion(()=>bounds.union(this.measureVisibleBounds(1200)));
+    }
+    const usable=bounds.isEmpty()?this.fitBounds:bounds;
+    // More sideways than the standard Reset: a rear tail is not hidden
+    // behind the torso. Users can orbit/zoom out further as usual.
+    return this.resetView(usable,{full:true});
+  }
+
+  resetView(bounds, options={}) {
+    const h=this.height;
+    if (!this.model || !(h>0)) return false;
+    // Re-measure on an explicit Reset, so wide wings and a newly tilted
+    // tail fit without changing the user's orbit or zoom on slider moves.
+    if (!bounds) {
+      const box=this.measureVisibleBounds();
+      bounds=box.isEmpty() ? this.fitBounds : box;
+    }
+    const center=bounds?.getCenter(new THREE.Vector3()) || new THREE.Vector3(0,h*.5,0);
+    const aspect=Math.max(.05,this.cam.aspect || 1);
+    const tanY=Math.tan(this.cam.fov*Math.PI/360), tanX=tanY*aspect;
+    // Keep the familiar slight three-quarter angle, but solve for the
+    // distance that fits the complete bounds in both viewport dimensions.
+    // Projecting the eight corners accounts for wings/tails extending in Z.
+    const dir=(options.full ? new THREE.Vector3(.83,.075,.55) : new THREE.Vector3(.3,.052,.96)).normalize();
+    const right=new THREE.Vector3().crossVectors(Y,dir).normalize();
+    const up=new THREE.Vector3().crossVectors(dir,right).normalize();
+    let distance=Math.max(.05,h*.62/tanY);
+    const marginX=options.full ? .76 : .85, marginY=options.full ? .70 : .78;
+    if (bounds && !bounds.isEmpty()) {
+      for(const x of [bounds.min.x,bounds.max.x])
+      for(const y of [bounds.min.y,bounds.max.y])
+      for(const z of [bounds.min.z,bounds.max.z]) {
+        const v=new THREE.Vector3(x,y,z).sub(center), depth=v.dot(dir);
+        distance=Math.max(distance,depth+Math.abs(v.dot(right))/(tanX*marginX),
+          depth+Math.abs(v.dot(up))/(tanY*marginY),depth+.025);
+      }
+    }
+    this.cam.zoom=1; this.cam.updateProjectionMatrix();
+    this.ctl.target.copy(center);
+    this.cam.position.copy(center).addScaledVector(dir,distance);
+    this.ctl.update(); this.draw();
     return true;
   }
 
@@ -167,20 +293,169 @@ export class Stage {
     return t;
   }
 
+  // Local source pose only. Converter pose.tilt rotates the outer root(s) in
+  // armature world X. Blender Z-up <-> glTF Y-up is itself an X rotation.
+  // Chain IDs are source node indices (never guess bones from their names).
+  poseDraft(chains=[], overrides={}, opts={}) {
+    const support = {tail:false, ears:false};
+    if (this.kind!=='source' || !this.previewNodes) return support;
+    this.expressionPreview?.restoreBones();
+    for (const [b,q] of this.posed) b.quaternion.copy(q);
+    this.posed.clear();
+    this.model.updateMatrixWorld(true);
+    const wanted={tail:new Set(), ears:new Set()};
+    for (const c of chains) {
+      const as=overrides[c.id]?.as, kind=as || ['tail','ears','hair','whiskers','wings'][c.kind];
+      if (!wanted[kind] || (c.how==='auto' && opts.auto_swing===false) || c.how==='none') continue;
+      const b=this.previewNodes.get(String(c.id));
+      if (b) wanted[kind].add(b);
+    }
+    for (const [kind, roots] of Object.entries(wanted)) {
+      const angle=Number((kind==='tail' ? opts.tail_angle : opts.ear_angle) || 0)*Math.PI/180;
+      for (const b of roots) {
+        let nested=false; for(let a=b.parent;a;a=a.parent) if(roots.has(a)) {nested=true;break;}
+        if (nested) continue;
+        support[kind]=true;
+        if (!angle || !Number.isFinite(angle)) continue;
+        this.posed.set(b,b.quaternion.clone());
+        const parent=b.parent.getWorldQuaternion(new THREE.Quaternion());
+        const delta=new THREE.Quaternion().setFromAxisAngle(X,angle);
+        b.quaternion.premultiply(parent.clone().invert().multiply(delta).multiply(parent));
+        b.updateMatrixWorld(true);
+      }
+    }
+    this.expressionPreview?.reapply();
+    this.draw();
+    return support;
+  }
+
+  expressionCapabilities(info, overrides={}, opts={}) {
+    return this.kind==='source' && this.expressionPreview ?
+      this.expressionPreview.caps(info,overrides,opts) : emptyExpressionCapabilities();
+  }
+
+  expressionDraft(preset, levels, info, overrides={}, opts={}) {
+    if(this.kind!=='source' || !this.expressionPreview) return emptyExpressionCapabilities();
+    const caps=this.expressionPreview.set(preset,levels,info,overrides,opts);
+    this.draw();
+    return caps;
+  }
+
+  isExpressionPlaying() { return !!this.expressionPreview?.isPlaying(); }
+  setExpressionPlaying(on) {
+    const playing=!!this.expressionPreview?.setPlaying(on);
+    if(playing) this.draw();
+    return playing;
+  }
+
+  // UI can request a small live view without creating a second WebGL context
+  // or disturbing the user's main orbit. Values match the portrait converter;
+  // the upper-head sample is approximate until the final PNG is generated.
+  portraitFrame(canvas, opts={}) {
+    if (!canvas || !this.model) return false;
+    this.portrait={canvas,zoom:Number(opts.portrait_zoom)||1,turn:Number(opts.portrait_turn ?? 20),
+      height:Number(opts.portrait_height)||0};
+    this.portraitDirty=true;
+    this.draw();
+    return true;
+  }
+
+  paintFrame() {
+    this.portraitDirty=false;
+    const f=this.portrait;
+    if(!f || !this.model || !f.canvas.isConnected || !f.canvas.getClientRects().length) return;
+    const g=f.canvas.getContext('2d');
+    if(!g) return;
+    if(!this.frameBounds) {
+      const H=this.height, v=new THREE.Vector3(), head=[], upper=[];
+      for (const o of this.meshes) {
+        if (!o.visible) continue;
+        const a=o.geometry.attributes, bones=o.skeleton?.bones;
+        const which=bones ? bones.map(b=>/(?:^|[_. :])head(?:$|[_. :][0-9]+$)/i.test(b.name)) : null;
+        const step=Math.max(1,Math.ceil(o.userData.points/2200));
+        for (let i=0;i<o.userData.points;i+=step) {
+          o.getVertexPosition(i,v).applyMatrix4(o.matrixWorld);
+          if(v.y>H-.35) upper.push([v.x,v.y,v.z]);
+          if (which && a.skinIndex && a.skinWeight) {
+            let w=0; for(let j=0;j<4;j++) if(which[a.skinIndex.getComponent(i,j)]) w+=a.skinWeight.getComponent(i,j);
+            if(w>.6) head.push([v.x,v.y,v.z]);
+          }
+        }
+      }
+      const pts=head.length>=30 ? head : upper;
+      if(!pts.length) this.frameBounds={x:0,y:H*.84,z:0,half:H*.16};
+      else {
+        const sorted=(k,abs=false)=>pts.map(p=>abs?Math.abs(p[k]):p[k]).sort((a,b)=>a-b);
+        const pct=(a,k)=>a[Math.min(a.length-1,Math.round((a.length-1)*k))];
+        const ys=sorted(1), lo=pct(ys,.03), hi=pct(ys,.995);
+        const half=Math.min(.42,Math.max(.16,(hi-lo)*.74,pct(sorted(0,true),.97)*1.15));
+        this.frameBounds={x:pct(sorted(0),.5),y:(hi+lo)/2-.05*half,z:pct(sorted(2),.5)*.5,half};
+      }
+    }
+    const b=this.frameBounds, D=2.6, rad=Math.PI/180;
+    const cam=new THREE.PerspectiveCamera(2*Math.atan(b.half/Math.max(.01,f.zoom)/D)/rad,1,.01,100);
+    const center=new THREE.Vector3(b.x,b.y+f.height/100,b.z);
+    const dir=new THREE.Vector3(0,0,1).applyAxisAngle(X,3*rad).applyAxisAngle(Y,-f.turn*rad);
+    cam.position.copy(center).addScaledVector(dir,D); cam.lookAt(center);
+    const size=this.r.getSize(new THREE.Vector2()), d=Math.floor(Math.min(size.x,size.y, Math.max(96,f.canvas.width)));
+    if(d<1) return;
+    const prev=this.r.getViewport(new THREE.Vector4()), sc=this.r.getScissor(new THREE.Vector4()), st=this.r.getScissorTest();
+    try {
+      this.r.setViewport(0,0,d,d); this.r.setScissor(0,0,d,d); this.r.setScissorTest(true);
+      this.r.render(this.scene,cam);
+      const px=Math.round(d*this.r.getPixelRatio());
+      g.clearRect(0,0,f.canvas.width,f.canvas.height);
+      g.drawImage(this.canvas,0,this.canvas.height-px,px,px,0,0,f.canvas.width,f.canvas.height);
+    } finally { this.r.setViewport(prev); this.r.setScissor(sc); this.r.setScissorTest(st); }
+  }
+
   // the user's own picture on one material of the original
   async picture(mat, slot, url) {
-    const now = this.loads, t = await this.texture(url, slot !== 'normal');
-    if (now !== this.loads) return;
-    for (const o of this.meshes) {
-      if (o.userData.mat !== mat) continue;
-      if (slot === 'color') { o.material.map = t; o.material.color.set(0xffffff); }
-      if (slot === 'normal') o.material.normalMap = t;
-      if (slot === 'glow') {
-        o.material.emissiveMap = t; o.material.emissive.set(0xffffff);
-        o.userData.glow0 = { map: t, color: new THREE.Color(1, 1, 1) };
-      }
-      o.material.needsUpdate = true;
+    if (this.kind !== 'source' || !this.model) return;
+    const now = this.loads, jobs=this.pictureJobs, key=mat + ':' + slot, n=(jobs.get(key)||0)+1;
+    jobs.set(key,n);
+    const t = await this.texture(url, slot !== 'normal');
+    if (now !== this.loads || jobs.get(key)!==n) { t.dispose(); return; }
+    const matched = this.meshes.filter(o=>o.userData.mat === mat);
+    if (!matched.length) { t.dispose(); return; }
+    this.owned.add(t);
+    // atlas.Pictures.material makes every replacement inherit the base
+    // texture's mapping (not the prior normal or emission texture's UV).
+    const like = matched[0].material.map;
+    if (like) {
+      t.channel=like.channel; t.wrapS=like.wrapS; t.wrapT=like.wrapT;
+      t.offset.copy(like.offset); t.repeat.copy(like.repeat); t.center.copy(like.center); t.rotation=like.rotation;
     }
+    for (const o of matched) {
+      if (slot === 'color') { o.material.map=t; o.userData.baseColor.set(0xffffff); o.material.color.copy(o.userData.baseColor); }
+      if (slot === 'normal') {
+        o.material.normalMap=t;
+        o.userData.normalBase = new THREE.Vector2(1, o.geometry.attributes.tangent ? 1 : -1);
+      }
+      if (slot === 'glow') o.userData.glow0 = { map:t, color:new THREE.Color(1,1,1) };
+      if (slot === 'glow' || slot === 'color') this.applyGlow(o);
+      o.material.needsUpdate=true;
+    }
+    this.apply();
+  }
+
+  hasNormalMaps() {
+    return !!this.meshes?.some(o => {
+      const t=o.material.normalMap;
+      return o.visible && t && !!o.geometry.attributes[t.channel ? 'uv'+t.channel : 'uv'];
+    });
+  }
+
+  shine(mat, preset) {
+    if (this.kind !== 'source') return;
+    for (const o of this.meshes || []) if(o.userData.mat===mat) o.material.roughness=roughness(preset);
+    this.draw();
+  }
+
+  normalStrength(value) {
+    if (this.kind !== 'source') return; // the built sheet already contains its strength
+    const n=Number(value);
+    this.sourceNormalStrength=Number.isFinite(n) ? Math.min(2,Math.max(0,n)) : 1;
     this.apply();
   }
 
@@ -198,13 +473,17 @@ export class Stage {
     for (const o of this.meshes || []) {
       const p = o.userData.part;
       o.visible = this.kind !== 'source' || !this.hidden.has(p);
-      o.material.wireframe = this.flags.wire;
-      o.material.emissiveIntensity = night ? 1.6 : 0.25;
-      const lit = !!this.lit && this.lit === p;
-      if (lit !== !!o.userData.lit) {
-        o.userData.lit = lit;
-        o.material.color.multiplyScalar(lit ? 1.9 : 1 / 1.9);
+      if (this.kind === 'source' && o.userData.normalBase) {
+        const strength=this.flags.authoredNormals ? 1 : this.sourceNormalStrength;
+        o.material.normalScale.copy(o.userData.normalBase).multiplyScalar(strength);
+        const u=o.userData.preview;
+        if(u) { u.siBase.value.copy(o.userData.normalBase); u.siStrength.value=strength; }
       }
+      o.material.wireframe = this.flags.wire;
+      o.material.emissiveIntensity = this.kind === 'source' && this.flags.glow === false ? 0 : night ? 1.6 : 0.25;
+      if (o.userData.preview) o.userData.preview.siExposure.value=o.material.emissiveIntensity;
+      const lit = this.kind === 'source' && this.lit!=null && this.lit === p;
+      if (o.userData.baseColor) o.material.color.copy(o.userData.baseColor).multiplyScalar(lit ? 1.9 : 1);
       if (this.kind === 'source') this.trim(o, this.cut[p]);
     }
     this.draw();
@@ -213,8 +492,9 @@ export class Stage {
   // leaves out the triangles of hidden pieces
   trim(o, gone) {
     const key = gone ? gone.size : 0;
-    if ((o.userData.trimmed || 0) === key) return;
+    if ((o.userData.trimmed || 0) === key && (!key || o.userData.cutSource === gone)) return;
     o.userData.trimmed = key;
+    o.userData.cutSource = gone;
     const all = o.userData.index, keep = [], at = [];
     for (let t = 0; t < all.length / 3; t++) if (!gone || !gone.has(t)) { keep.push(all[t * 3], all[t * 3 + 1], all[t * 3 + 2]); at.push(t); }
     o.geometry.setIndex(new THREE.BufferAttribute(new Uint32Array(keep), 1));
@@ -256,41 +536,28 @@ export class Stage {
 
   // Shows how a material glows: { how, power, colors, range }, or null for the way it is in the file. engine/atlas.py has the same sum.
   glow(mat, s) {
-    for (const o of this.kind === 'source' ? this.meshes : []) {
-      if (o.userData.mat !== mat) continue;
-      const m = o.material, u = o.userData;
-      u.glow0 ||= { map: m.emissiveMap, color: m.emissive.clone() };
-      if (u.glowMap) { u.glowMap.dispose(); u.glowMap = null; }
-      m.emissiveMap = u.glow0.map; m.emissive.copy(u.glow0.color);
-      if (s?.how === 'off') m.emissive.set(0);
-      else if (s?.how === 'file' && m.emissiveMap && !m.emissive.getHex()) m.emissive.set(0xffffff);  // switched off in the file
-      else if (s?.how === 'all') { m.emissiveMap = m.map; m.emissive.copy(m.map ? new THREE.Color(1, 1, 1) : m.color); }
-      else if (s?.how === 'color') {
-        const p = this.pixels(o);
-        m.emissive.set(p ? 0xffffff : 0);
-        if (p) {
-          const c = document.createElement('canvas'), out = new ImageData(p.w, p.h), far = Math.max(0.02, 0.4 * s.range);
-          const tone = (r, g, b) => [0.3 * (r * 0.299 + g * 0.587 + b * 0.114) / 255, (b - g) / 510, (r - g) / 510];
-          const want = s.colors.map((x) => tone(...[1, 3, 5].map((k) => parseInt(x.slice(k, k + 2), 16))));
-          for (let i = 0; i < p.d.length; i += 4) {
-            const a = tone(p.d[i], p.d[i + 1], p.d[i + 2]);
-            let w = 0;
-            for (const b of want) w = Math.max(w, ease((far - Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2])) / (far * 0.35)));
-            for (let k = 0; k < 3; k++) out.data[i + k] = p.d[i + k] * w ** 0.45;
-            out.data[i + 3] = 255;
-          }
-          c.width = p.w; c.height = p.h;
-          c.getContext('2d').putImageData(out, 0, 0);
-          const t = new THREE.CanvasTexture(c);
-          t.flipY = false; t.colorSpace = THREE.SRGBColorSpace;
-          t.wrapS = m.map.wrapS; t.wrapT = m.map.wrapT; t.offset.copy(m.map.offset); t.repeat.copy(m.map.repeat); t.rotation = m.map.rotation; t.channel = m.map.channel;
-          m.emissiveMap = u.glowMap = t;
-        }
-      }
-      if (s?.power != null) m.emissive.multiplyScalar(s.power);
-      m.needsUpdate = true;
+    if (this.kind !== 'source') return;
+    for (const o of this.meshes || []) if(o.userData.mat===mat) {
+      o.userData.glowSetting=s;
+      this.applyGlow(o);
     }
-    this.apply();
+    this.draw();
+  }
+
+  applyGlow(o) {
+    const u=o.userData, m=o.material, s=u.glowSetting, previous=m.emissiveMap;
+    m.emissiveMap=u.glow0.map; m.emissive.copy(u.glow0.color);
+    if (s?.how==='off') m.emissive.set(0);
+    else if(s?.how==='file' && m.emissiveMap && Math.max(m.emissive.r,m.emissive.g,m.emissive.b)<=.001) m.emissive.set(0xffffff);
+    else if(s?.how==='all' || s?.how==='color') {
+      m.emissiveMap=m.map; m.emissive.copy(u.baseColor);
+      if (s.how==='color' && (!m.map || !s.colors?.length)) m.emissive.set(0);
+    }
+    m.emissive.multiplyScalar(s?.power ?? 1);
+    setGlowMask(u.preview,s);
+    // Changing mask width, selected colours or power changes small uniforms
+    // only. Never repaint/upload the whole source image or recompile on drag.
+    if (!!previous!==!!m.emissiveMap || previous?.channel!==m.emissiveMap?.channel) m.needsUpdate=true;
   }
 
   light(part) { this.lit = part; if (this.kind === 'source') this.apply(); }

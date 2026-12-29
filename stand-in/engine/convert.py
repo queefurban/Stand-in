@@ -29,6 +29,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import atlas  # noqa: E402
 import cloth  # noqa: E402
 import limbs  # noqa: E402
+from normal_groups import mark_authored_creases  # noqa: E402
 import portrait  # noqa: E402
 import pose  # noqa: E402
 import rig  # noqa: E402
@@ -154,6 +155,11 @@ def import_model(v, job):
     os.remove(tmp)
     arms = [o for o in bpy.data.objects if o.type == "ARMATURE"]
     meshes = [o for o in bpy.data.objects if o.type == "MESH" and o.data.name.startswith("m") and o.data.materials]
+    # Preserve imported authored hard shading boundaries before shape/armature baking
+    # or a geometric weld can mix incompatible corner normals.
+    for m in meshes:
+        n=mark_authored_creases(m.data)
+        if n:log(f"{m.name}: {n} authored shading crease edges")
     hips = bone_name(v.human["hips"])
     main = next((a for a in arms if hips in a.data.bones), None)
     if main is None:
@@ -676,6 +682,10 @@ def join(arm, meshes):
         n = open_twins(m.data)
         if n:
             log(f"{m.name}: {n} triangles of a doubled sheet, its two sides moved 2.4 mm apart")
+        # Revisit geometry after fitting/opening doubled sheets. Both members of a
+        # crease are sharp, so welding closes position seams without averaging their
+        # two custom normal groups into each other.
+        mark_authored_creases(m.data)
         bm = bmesh.new()
         bm.from_mesh(m.data)
         bmesh.ops.remove_doubles(bm, verts=bm.verts, dist=1e-5)  # seams: otherwise edge collapse opens gaps there

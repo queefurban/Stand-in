@@ -1,4 +1,4 @@
-STAND-IN 2.1.1
+STAND-IN 2.1.2
 
 Play GTA VI with your own VRM avatar as Jason or Lucia.
 This is an early version. It has only run on a few PCs so far, so expect rough edges.
@@ -45,9 +45,14 @@ HAD AN EARLIER VERSION?
 
   1. Unpack this zip into a new folder. Close the game, Stand-In and VIper.
   2. Start "1 Install the avatar mod" and press Install. Your avatars and settings stay.
-  3. Coming from 2.1.0? You're done. From an older one: start "2 Open Stand-In". Your
+  3. Coming from 2.1.0 or 2.1.1? You're done. From an older one: start "2 Open Stand-In". Your
      avatars are in the list. Press Convert again, then Install again, for each one you use.
 
+  To change the look of an avatar with a normal map, adjust Normal map strength,
+  then Convert and Install it again. 100% is original; 50% softens the detail.
+
+  New in 2.1.2: avatar diagnostics, VRM checks, staggered memory checks and
+  separate palette checks for each character. No frame-rate gain is guaranteed.
   New in 2.1.1: in first person you no longer see the inside of your avatar's head. And
   from now on Stand-In has an Update button, so this is the last time you do it by hand.
   New in 2.1.0: knees bend in the right place, also on digitigrade legs, and feet
