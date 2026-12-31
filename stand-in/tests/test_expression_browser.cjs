@@ -11,7 +11,7 @@ const injected=`
   webglAvailable=true; S={avatars:[],mod:{found:false},game:{},job:{},defaults:{},ranges:{}};
   window.fixtureAvatar=(id,mode='source')=>{A={id,info:{chains:[]},settings:{chains:{},options:{}}};shownAvatar=id;show=mode;syncExpressions(true)};
   window.fixtureLast=()=>fixtureLog.at(-1); window.fixtureAvatar('fixture_a');
-  document.querySelector('main').classList.remove('bare');document.querySelector('#panel').hidden=false;
+  document.querySelector('main').classList.remove('bare');document.querySelector('#panel').hidden=false;document.querySelector('#tools').hidden=false;document.querySelector('#guidedPreview').open=true;
   window.fixtureReady=true;
 `;
 test('Expression inspector: keyboard, per-avatar samples, unsupported rows, frozen source, explicit global save', {skip:!bin,timeout:60000},async t=>{
@@ -48,7 +48,7 @@ test('Expression inspector: keyboard, per-avatar samples, unsupported rows, froz
   const is=async(expr,val)=>until(async()=>assert.deepEqual(await run(expr),val));
   await c('Page.navigate',{url:'http://127.0.0.1:'+server.address().port+'/'});
   await is('window.fixtureReady',true);
-  await run('expressionStudio.open=true');await is("document.querySelector('[data-expression=happy]').disabled",false);
+  await run("document.querySelector('#tab-motion').click();document.querySelector('#guidedPreview').open=true;expressionStudio.open=true");await is("document.querySelector('[data-expression=happy]').disabled",false);
   await run("document.querySelector('[data-expression=happy]').click()");await is('fixtureLast()[0]','happy');
   await is('expressionPlayback.textContent','Pause motion');
   await is('expressionStatus.textContent.includes("matching authored Unity face gesture")',true);
@@ -71,7 +71,7 @@ test('Expression inspector: keyboard, per-avatar samples, unsupported rows, froz
   await run("document.querySelector('[data-expression=talk]').click()");await is("document.getElementById('ex-mouth').disabled",false);
   await is('expressionStatus.textContent.includes("silent")',true);
   await run("document.querySelector('[data-expression=happy]').click();expressionStudio.open=false");await is('fixtureLast()[0]','neutral');await is('isPlaying()',false);
-  await run('expressionStudio.open=true');await is('fixtureLast()[1].ears',1.05);await is('isPlaying()',false);
+  await run("document.querySelector('#tab-motion').click();document.querySelector('#guidedPreview').open=true;expressionStudio.open=true");await is('fixtureLast()[1].ears',1.05);await is('isPlaying()',false);
   await run("fixtureAvatar('fixture_b')");await is('isPlaying()',false);await is('expressionPlayback.disabled',true);await run("document.querySelector('[data-expression=happy]').click()");await is('fixtureLast()[1].ears',1);
   await run("fixtureAvatar('fixture_a'); document.querySelector('[data-expression=happy]').click()");await is('fixtureLast()[1].ears',1.05);
   await run("fixtureAvatar('fixture_a','build')");await is('expressionSource.hidden',false);await is("document.querySelector('[data-expression=happy]').disabled",true);await is('expressionFullView.disabled',true);await is('isPlaying()',false);

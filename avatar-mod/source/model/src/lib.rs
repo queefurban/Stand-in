@@ -724,6 +724,12 @@ impl FrontendState {
         if m.hash() != want.hash() || self.play_as_dressed == Some(h) || g.cutscene_active() {
             return;
         }
+        if viper::fur_coat::keeps_outfit(g) {
+            viper::log!("fur coat: {} keeps her outfit, the coat hangs on it", model_label(want));
+            self.play_as_dressed = Some(h);
+            self.play_as_dress = None;
+            return;
+        }
         if self.prefer_native_mesh {
             if let Some(ConfigRule::ExternalGlb { paths, .. }) = self.config_rules.first() {
                 if paths.first().is_some_and(|p| !avatar_there(p)) {
@@ -1789,7 +1795,8 @@ impl FrontendState {
         for p in g.peds().iter() {
             let (Ok(m), Ok(h), Ok(b)) = (p.model(), p.handle(), p.position()) else { continue };
             let far = (b - at).length();
-            if h == mine || Some(h) == self.native_keep_ped || !(far <= 25.0) || !target.matches_model(m, viper::EntityKind::Ped, None) || !matches!(p.alpha(), Ok(255)) {
+            // While Jason is played, a second Jason is a copy (the fur coat hangs on one), never the real one.
+            if player.model().is_ok_and(|x| x == m) || h == mine || Some(h) == self.native_keep_ped || !(far <= 25.0) || !target.matches_model(m, viper::EntityKind::Ped, None) || !matches!(p.alpha(), Ok(255)) {
                 continue;
             }
             let Some(hosts) = viper::native_mesh::hosts_on(viper::native_mesh::ped_draw_handler(p), points) else { continue };
@@ -3233,6 +3240,9 @@ pub fn register(m: &mut Mod) {
             };
             s.hide_watch(g);
             s.portraits(g, true);
+            let avatar = s.native_swap.is_some() && s.unhide_in == 0 && s.install_hold == 0;
+            let on = s.replacer.is_enabled();
+            viper::fur_coat::tick(g, on, avatar, s.native_swap.as_ref());
             frame_timing_native(viper_rt::sys::now_us().saturating_sub(native_t0));
             // With the native swap on, the overlay is only the fallback for a swap that failed:
             // drawing it while the swap is still pending (loading) was followed by host GPU
@@ -3324,6 +3334,7 @@ pub fn register(m: &mut Mod) {
                 fallback_d3d12::clear();
             }
             s.replacer.set_enabled(g, next);
+            viper::fur_coat::pressed(next);
             if next && REDRESS.load(core::sync::atomic::Ordering::Relaxed) {
                 s.native_swap_retries = 0;
                 s.native_swap_retry_at = 0;

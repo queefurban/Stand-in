@@ -4,6 +4,10 @@ import { EditHistory, equalEdit } from '/ui/edit-history.js';
 const $ = (s) => document.querySelector(s);
 const inspectorTabs = [...document.querySelectorAll('[data-inspector]')];
 function showInspector(name, focus = false) {
+  for(const b of document.querySelectorAll('[data-step]')){
+    const selected=b.dataset.step===name;
+    b.classList.toggle('here',selected);if(selected)b.setAttribute('aria-current','step');else b.removeAttribute('aria-current');
+  }
   const active = inspectorTabs.find(tab => tab.dataset.inspector === name);
   if (!active) return;
   for (const tab of inspectorTabs) {
@@ -36,6 +40,7 @@ function filterParts() {
 }
 $('#partSearch').addEventListener('input', filterParts);
 
+
 const params = new URLSearchParams(location.search);
 if (params.get('t')) { sessionStorage.token = params.get('t'); history.replaceState(null, '', '/'); }
 const T = sessionStorage.token || '';
@@ -44,19 +49,23 @@ const num = (n) => n.toLocaleString('en-US');
 
 let S = { avatars: [], job: {}, game: {} }; // everything the program knows
 let A = null; // the avatar that is open
+// Optional panels attach after the base editor is ready; a failed viewer must not prevent editing.
+globalThis[Symbol.for('standin.localtools221')] = Object.freeze({current:()=>A,token:T,call,flush:()=>flushEdits(),refresh:async()=>{await refresh();},
+  choose:async id=>{await refresh();await open(id);},
+  confirmRestore:()=>ask('Restore this saved conversion?','The current local build will be saved first. The game install and avatar options will not change.','Restore build')});
 let show = 'source';
 let openNumber = 0, loadNumber = 0, shownAvatar = null, authoredNormals = false;
 let frameQueued = false, dirtySaveId = null, webglAvailable = true;
 const onAvatar = (id) => A?.id === id;
 let poseAvailable = { tail: false, ears: false };
-let picked = null;
+let picked = null,pickSerial=0,pickCache=new Map(),pickCacheSize=0;
 let pieces = {}; // part -> [{ seed, triangles }] of the open avatar
 
 // Editor undo is scoped to one avatar and this open session. It cannot undo installs,
 // conversions, game settings, binary source changes, or camera/playback navigation.
 const editHistory = new EditHistory();
 let historyBusy=false,rangeGesture=null,rangeSerial=0;
-const historyFields=['name','target','hidden','cut','detail','shine','glows','chains','options'];
+const historyFields=['name','target','hidden','cut','detail','shine','glows','chains','options','fur'];
 
 function historyPatch(changed) {
   const p={};
@@ -187,6 +196,7 @@ async function performHistory(direction) {
       expressionChanged=true;
     }
     if(action.patch['lab:environment'])lab?.restoreEnvironment(action.patch['lab:environment']);
+    for(const [k,v] of Object.entries(action.patch))if(k.startsWith('lab:gameplay:'))lab?.restoreGameplay(k.split(':')[2],v);
     const keys=Object.keys(persisted), opts=keys.includes('options')?Object.keys(A.settings.options).filter(k=>!equalEdit(old.options?.[k],A.settings.options[k])):[];
     const sourceChange=expressionChanged||keys.some(k=>['hidden','cut','shine','glows'].includes(k))||
       opts.some(k=>k==='normal_strength'||k==='glow'||(k==='tail_angle'&&poseAvailable.tail)||(k==='ear_angle'&&poseAvailable.ears));
@@ -194,7 +204,7 @@ async function performHistory(direction) {
     if(show==='build'&&sourceChange){show='source';unpick();void load(true);}
     else if(show==='build'&&keys.includes('target'))void load(true);
     else if(show==='source') {
-      if(keys.includes('hidden')||keys.includes('cut')) {stage.hidden=new Set(A.settings.hidden);stage.cut=cuts();stage.apply();unpick();}
+      if(keys.includes('hidden')||keys.includes('cut')) {stage.hidden=new Set(A.settings.hidden);stage.cut=cuts();stage.apply();furView();unpick();}
       if(keys.includes('shine'))for(const m of new Set([...Object.keys(old.shine||{}),...Object.keys(A.settings.shine)]))stage.shine(+m,A.settings.shine[m]||'normal');
       if(keys.includes('glows'))for(const m of new Set([...Object.keys(old.glows||{}),...Object.keys(A.settings.glows)]))stage.glow(+m,A.settings.glows[m]||null);
       for(const k of opts)previewOption(k,A.settings.options[k]);
@@ -245,6 +255,7 @@ let stage;
 try {
   if (sessionStorage.no3d) throw new Error('3D is switched off for this window'); // for tests while a game needs the graphics card
   stage = new Stage($('#view'), guard(onPick));
+  stage.onFur = furSaid;
 } catch {
   toast('This window can\'t draw 3D here. Converting and installing still work.', true);
   webglAvailable = false;
@@ -362,6 +373,7 @@ const lab = globalThis.StandInLabs?.mount({
   info:()=>A ? expressionInfo() : null,
   bindRangeHistory,rangeMeta,
   record:(before,after,meta)=>{if(!A||equalEdit(before,after))return;editHistory.record(A.id,{'lab:environment':after},meta,{...historySnapshot(),'lab:environment':before});drawHistoryButtons();},
+  recordGameplay:(role,before,after,meta)=>{if(!A||equalEdit(before,after))return;const k='lab:gameplay:'+role;editHistory.record(A.id,{[k]:after},meta,{...historySnapshot(),[k]:before});drawHistoryButtons();},
   async onRigSaved(id){
     await flushEdits(); if(!onAvatar(id))return;
     const next=await call('/api/avatar/'+encodeURIComponent(id));
@@ -406,7 +418,7 @@ function drawGame() {
   }));
 }
 
-function take(s) { S = s; drawLibrary(); drawGame(); drawMode(); if (A) drawFooter(); }
+function take(s) { S = s; const label=$('#buildLabel');if(label)label.textContent=s.build_label||s.version||''; drawLibrary(); drawGame(); drawMode(); if (A) drawFooter(); }
 const refresh = async () => take(await call('/api/state'));
 
 const add = guard(async (f) => {
@@ -458,6 +470,7 @@ async function open(id) {
 async function load(keepView = false) {
   if (!A) return;
   const mine = ++loadNumber;
+  unpick();pickCache=new Map();pickCacheSize=0;
   lab?.leavePreview(); stopExpressionPlayback();
   shownAvatar = null;
   syncExpressions();
@@ -504,9 +517,11 @@ async function loadModel(keepView, mine) {
     if (b.pictures.includes('sheet_n.png')) sheets.normal = file(`build/${t}/sheet_n.png`);
     if (b.pictures.includes('sheet_e.png')) sheets.glow = file(`build/${t}/sheet_e.png`);
     if (!await stage.show(file(`build/${t}/model.glb`), { kind: 'build', sheets, keepView })) return;
+    if (b.pictures.includes('model_coatpreview.bin')) await stage.builtFur?.(file(`build/${t}/model_coatpreview.bin`));
   }
   if (!onAvatar(id) || mine !== loadNumber) return;
   shownAvatar = id;
+  furStatus();
   syncExpressions(true); lab?.sync(true);
   tools(); queuePortrait();
   busy(null);
@@ -630,8 +645,114 @@ async function setAdvanced(v) {
 const list = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)}` : l[0] || '');
 
 const LEGS = { standard: 'Standard bones', 'separate leg bones': 'Separate leg bones, handled' };
+
+// ---------------------------------------------------------------- detailed fur
+const FUR_DEFAULT=Object.freeze({amount:0,mode:'auto',parts:{},length:1,width:1,lift:1,messy:1,face:1,body:1,limbs:1,tail:1});
+const FUR_KIND={eyes:'eyes',mouth:'mouth or teeth',nose:'nose',claws:'claws or hooves',horns:'horns',pads:'paw pads',clothes:'clothes',gear:'accessory',private:'left out',clear:'see-through',hair:'already hair',wings:'wing or feathers',fur:'fur',tufts:'modelled fluff',body:'most of the body',unsure:'not sure',loose:'no bones'};
+const COAT_MOST=296000,COAT_PER_CM2=16; // a coat of its own: as dense as the best one made by hand
+function furConfig(){return {...structuredClone(FUR_DEFAULT),...A?.settings?.fur};}
+function furParts(){return A.info.parts.filter(p=>p.skinned&&!A.settings.hidden.includes(p.id));}
+function furGuess(id){return A.info.fur?.[id]||[false,'unsure',0];}
+function furOn(f,id){return f.parts[id]??(f.mode==='auto'&&furGuess(id)[0]?1:0);}
+function furEstimate(f){
+ const n=furParts().reduce((n,p)=>n+furGuess(p.id)[2]*furOn(f,p.id),0)*COAT_PER_CM2;
+ return Math.round(Math.min(COAT_MOST*f.amount/100,n)/1000)*1000;
+}
+// the fur in the 3D view: grown here for the original, the converter's own hairs for the last conversion
+function furView(){
+ if(!A||shownAvatar!==A.id||!stage.growFur)return;
+ const f=furConfig(),b=$('[data-tool="fur"]');
+ if(b)b.hidden=show==='source'?!f.amount:!A.builds[A.settings.target]?.fur?.coat;
+ if(show!=='source')return;
+ const parts={},kinds={};
+ for(const p of A.info.parts){kinds[p.id]=furGuess(p.id)[1];if(p.skinned&&furOn(f,p.id)>0)parts[p.id]=furOn(f,p.id);}
+ const chains=A.swing_from?[]:A.info.chains.map(c=>({id:c.id,joints:c.joint_nodes,tails:c.joint_tails,kind:A.settings.chains[c.id]?.as||['tail','ears','hair','whiskers','wings'][c.kind]}));
+ stage.growFur({fur:{...f,parts,mode:undefined},kinds,chains,height:A.info.height});
+}
+function furSaid(p){
+ if(p===null)return furView();
+ furStatus(false);
+}
+function setFur(patch,meta={}){
+ A.settings.fur={...furConfig(),...patch};
+ if(meta.soon)saveSoon(()=>({fur:A.settings.fur}),meta);else save({fur:A.settings.fur},meta);
+ furStatus();
+}
+function setFurPart(id,v,label='fur on a part'){
+ const f=furConfig(),parts={...f.parts};
+ if(v===(f.mode==='auto'&&furGuess(id)[0]?1:0))delete parts[id];else parts[id]=v;
+ setFur({parts},{label});
+}
+function furStatus(draw=true){
+ if(draw)furView();
+ if(!$('#furEditor')||!A)return;
+ const f=furConfig(),b=A.builds?.[A.settings.target],est=$('#furEstimate'),actual=$('#furActual');
+ $('#furState').textContent=f.amount?f.amount+' %':'Off';
+ if(est){
+   const live=show==='source'&&shownAvatar===A.id&&webglAvailable&&f.amount?stage.fur:null,n=live?.count>0?Math.round(live.count/1000)*1000:furEstimate(f);
+   est.textContent=!f.amount?'No hairs.':n?`About ${num(n)} hairs.${n>=COAT_MOST*.97?' That is all the game has room for.':''}`:'No part has fur yet. Tick one below.';
+   if(f.amount&&live?.busy)est.textContent+=' Drawing…';
+   if(f.amount&&live?.count===-1)est.textContent+=' It can\'t be shown on this model here. Convert, then choose Last conversion.';
+ }
+ if(actual){
+   const r=b?.fur;
+   actual.hidden=!r&&!f.amount;
+   actual.textContent=r?`${b.current&&dirtySaveId!==A.id?'Last conversion':'Previous conversion'}: ${num(r.hairs)} hairs.${r.limit?' The limit was reached, so it is less than you asked for. Hide parts you don\'t need, or pick fewer parts, for thicker fur.':''}`:'The model shows the fur as you change it. The light in the game is different, and Convert finds nose, eyelids, pads and claws more exactly.';
+ }
+}
+function drawFur(){
+ if(!A||!$('#furControls'))return;
+ const id=A.id,f=furConfig(),root=$('#furControls');
+ const slider=(k,label,min,max,step,format,redraw)=>{
+   const r=make('input',{type:'range',min,max,step,value:f[k]}),o=make('output',{textContent:format(f[k])});
+   r.setAttribute('aria-label',label);bindRangeHistory(r,'fur:'+k);
+   r.oninput=()=>{if(!onAvatar(id))return;const v=+r.value;o.textContent=format(v);r.setAttribute('aria-valuetext',format(v));setFur({[k]:v},{...rangeMeta('fur:'+k,label),soon:true});};
+   r.onchange=()=>{flushEdits();if(redraw&&onAvatar(id))drawFur();};
+   return make('label',{className:'fur-slider'},make('span',{textContent:label}),o,r);
+ };
+ const pct=x=>Math.round(x*100)+' %';
+ const body=[make('p',{className:'small',textContent:'A dense coat of real hairs in the colours of your avatar. It moves with everything the body does. Jason and Lucia can each have one. What it needs in the launcher folder is put there when you press Install, and Undo takes it out again.'}),
+   slider('amount','Fur',0,100,5,x=>x?x+' %':'Off',true),make('p',{id:'furEstimate',className:'small',role:'status'})];
+ if(f.amount){
+   const mode=make('div',{className:'fur-mode'});mode.setAttribute('role','radiogroup');mode.setAttribute('aria-label','Where the fur grows');
+   for(const [v,t] of [['auto','Automatic'],['pick','Pick parts']]){
+     const c=make('input',{type:'radio',name:'furMode',checked:f.mode===v});
+     c.onchange=()=>{if(!onAvatar(id))return;setFur({mode:v,parts:{}},{label:'where the fur grows'});drawFur();};
+     mode.append(make('label',{},c,t));
+   }
+   body.push(mode,make('p',{className:'small',textContent:f.mode==='auto'?'Furry parts are ticked. Eyes, nose, mouth, pads, claws and skin under clothes stay bare. Change a tick if it guessed wrong.':'Tick the parts that should get fur, or click one on the model and choose Fur here.'}));
+   const list=make('div',{className:'fur-surfaces'}),order=furParts().sort((x,y)=>(furGuess(y.id)[0]-furGuess(x.id)[0])||(furGuess(y.id)[2]-furGuess(x.id)[2]));
+   for(const p of order){
+     const c=make('input',{type:'checkbox',checked:furOn(f,p.id)>0}),name=p.material_name&&p.material_name!==p.name?p.name+' · '+p.material_name:p.name;
+     c.onchange=()=>{if(!onAvatar(id))return;setFurPart(p.id,c.checked?1:0);drawFur();};
+     list.append(make('label',{},c,make('span',{textContent:name,title:name}),make('small',{textContent:FUR_KIND[furGuess(p.id)[1]]||''})));
+   }
+   const more=make('details',{className:'fur-advanced',open:drawFur.open===true},make('summary',{textContent:'Advanced settings'}),
+     slider('length','Length',.4,2,.05,pct),slider('width','Thickness of a hair',.5,2,.05,pct),slider('lift','Stands off the body',0,2,.05,pct),slider('messy','Messiness',0,2,.05,pct),
+     make('h4',{textContent:'Length by region'}),slider('face','Face',0,2,.05,pct),slider('body','Chest, back and belly',0,2,.05,pct),slider('limbs','Arms and legs',0,2,.05,pct),slider('tail','Tail',0,2,.05,pct));
+   const on=order.filter(p=>furOn(f,p.id)>0);
+   if(on.length>1){
+     more.append(make('h4',{textContent:'Density by part'}));
+     for(const p of on){
+       const r=make('input',{type:'range',min:.1,max:2,step:.1,value:furOn(f,p.id)}),o=make('output',{textContent:pct(furOn(f,p.id))}),name=p.material_name||p.name;
+       r.setAttribute('aria-label','Density of '+name);bindRangeHistory(r,'furpart:'+p.id);
+       r.oninput=()=>{if(!onAvatar(id))return;const v=+r.value;o.textContent=pct(v);setFur({parts:{...furConfig().parts,[p.id]:v}},{...rangeMeta('furpart:'+p.id,'fur density'),soon:true});};
+       r.onchange=()=>flushEdits();
+       more.append(make('label',{className:'fur-slider'},make('span',{textContent:name,title:name}),o,r));
+     }
+   }
+   more.ontoggle=()=>{if(more.isConnected)drawFur.open=more.open;};
+   const reset=make('button',{className:'plain',textContent:'Reset fur'});
+   reset.onclick=()=>{if(!onAvatar(id))return;setFur(structuredClone(FUR_DEFAULT),{label:'reset fur'});drawFur();};
+   body.push(list,more,reset);
+ }
+ root.replaceChildren(...body,make('p',{id:'furActual',className:'small'}));
+ furStatus();
+}
+
 function drawPanel() {
   lab?.sync();
+  drawFur();
   const i = A.info, f = i.found, s = A.settings;
   $('#name').value = A.name;
   const by = [i.license.author && `By ${i.license.author}`, `VRM ${i.version}`, `${num(i.tris)} triangles`].filter(Boolean).join(', ');
@@ -663,11 +784,13 @@ function drawPanel() {
 
 function drawParts() {
   const s = A.settings,id=A.id;
+  drawFur();
   $('#parts').replaceChildren(...A.info.parts.map((p) => {
     const off = s.hidden.includes(p.id), li = make('li', { className: off ? 'off' : '' });
     const c = make('input', { type: 'checkbox', checked: !off });
     c.onchange = () => {
       if(!onAvatar(id))return;
+      unpick();
       s.hidden = c.checked ? s.hidden.filter((x) => x !== p.id) : [...s.hidden, p.id];
       if (s.hidden.length === A.info.parts.length) { s.hidden = s.hidden.filter((x) => x !== p.id); toast('At least one part has to stay.', true); }
       liveEdit(() => { stage.hidden = new Set(s.hidden); stage.apply(); syncExpressions(true); });
@@ -700,8 +823,9 @@ function drawParts() {
   filterParts();
 }
 function saveCut() {
+  unpick();
   A.settings.cut = Object.fromEntries(Object.entries(pieces).filter(([, l]) => l.length).map(([p, l]) => [p, l.map((x) => x.seed)]));
-  liveEdit(() => { stage.cut = cuts(); stage.apply(); });
+  liveEdit(() => { stage.cut = cuts(); stage.apply(); furView(); });
   drawParts();
   save({ cut: A.settings.cut },{label:'hidden mesh pieces'});
 }
@@ -719,7 +843,9 @@ function setGlow(i, g, later,meta={label:'material glow'}) {
 }
 function setNight(on) { const b = document.querySelector('[data-tool="night"]'); if (on && b.getAttribute('aria-pressed') !== 'true') b.click(); }
 function pickGlow(on) {
+  if(glowPicking!==on)unpick();
   glowPicking = on;
+  stage.colorPicking=on;stage.pendingPick=null;
   $('#glowPick').setAttribute('aria-pressed', on);
   $('#glowPick').textContent = on ? 'Now click a marking on the avatar' : 'Click what should glow';
   $('#stage').classList.toggle('picking', on);
@@ -843,7 +969,7 @@ function drawMats() {
     const shine = make('select', { title: 'How shiny this material is in the game' }, ...SHINE.map(([v, t]) => make('option', { value: v, textContent: t, selected: (A.settings.shine[m.index] || 'normal') === v })));
     shine.setAttribute('aria-label', `Shine of ${m.name}`);
     shine.onchange = () => { if(!onAvatar(id))return;A.settings.shine[m.index] = shine.value; liveEdit(() => stage.shine(m.index, shine.value)); save({ shine: A.settings.shine },{label:'material shine'}); };
-    return make('li', {}, make('div', { className: 'm' }, make('span', { textContent: m.name, title: m.name }), shine), make('div', { className: 's' }, ...Object.entries(SLOTS).map(([k, label]) => {
+    return make('li', { title:m.name }, make('div', { className: 'm' }, make('span', { textContent: m.name, title: m.name }), shine), make('div', { className: 's' }, ...Object.entries(SLOTS).map(([k, label]) => {
       const b = make('button', { textContent: own[k] ? `${label}: yours` : m[k] ? `${label}: in file` : label, className: own[k] ? 'own' : m[k] ? 'file' : '' });
       b.title = own[k] ? 'Click to take your picture off again' : 'Click to choose a picture';
       b.onclick = guard(async () => {
@@ -1072,7 +1198,10 @@ function drawOpts() {
   drawGlow();
   const surface = quick.filter(r => r.k === 'normal_strength');
   $('#surfaceControls').replaceChildren(...surface.map(r => row(r, o, set)));
-  $('#quick').replaceChildren(...quick.filter(r => !surface.includes(r)).map(r => row(r, o, set)), make('label', { className: 'looks' }, make('span', { textContent: 'Something looks wrong in the game?' }), pick), answer);
+  const quality=quick.find(r=>r.k==='detail_level'||r.key==='detail_level'||r[0]==='detail_level');
+  const lookQuality=quick.filter(r=>r===quality);
+  if($('#qualityControls'))$('#qualityControls').replaceChildren(...lookQuality.map(r=>row(r,o,set)));
+  $('#quick').replaceChildren(...quick.filter(r => !surface.includes(r)&&r!==quality).map(r => row(r, o, set)), make('label', { className: 'looks' }, make('span', { textContent: 'Something looks wrong in the game?' }), pick), answer);
   const front = new Set(quick.map((r) => r.k)), rest = Object.keys(S.defaults).filter((k) => changed(k) && !front.has(k)).length + Object.keys(A.settings.chains).length + Object.keys(A.settings.shine).length + Object.keys(A.textures).length;
   $('#more em').textContent = rest ? `${rest} changed` : '';
   $('#opts').replaceChildren(...GROUPS.filter((g) => !g.when || g.when()).map((g) => {
@@ -1206,9 +1335,11 @@ function drawPortrait() {
 function drawFooter() {
   lab?.syncActions();
   drawHistoryButtons();
+  furStatus();
   const t = A.settings.target, b = A.builds[t], j = S.job, mine = j.on && j.avatar === A.id;
   const label = $('#studioSelection');
   if (label) label.textContent = label.title = A.name;
+  if($('#guidedTarget'))$('#guidedTarget').textContent='Replaces '+NAME[t];
   $('#panel').className = t;
   document.querySelectorAll('[data-who]').forEach((x) => x.setAttribute('aria-pressed', x.dataset.who === t));
   $('#progress').hidden = !mine;
@@ -1250,10 +1381,10 @@ function tools() {
   $('[data-tool="walk"]').disabled = show !== 'build';
   const edit = show === 'source', id = A?.id, t = A?.settings.target;
   const installed = S.game.targets?.[t], same = b && installed?.avatar === id && installed.build === String(b.built);
-  $('#hint').textContent = !webglAvailable ? '3D preview is unavailable in this window.' : edit ? 'Drag to turn · scroll to zoom · click a piece to hide it' : 'Frozen conversion · Walk is a sample animation, not game physics.';
+  $('#hint').textContent = !webglAvailable ? '3D preview is unavailable in this window.' : edit ? 'Drag to turn · scroll to zoom · click a piece to hide it or give it fur' : 'Frozen conversion · Walk is a sample animation, not game physics.';
   $('#previewStatus').textContent = (!webglAvailable ? 'No live 3D preview. ' : edit ? 'Original + edits: controls marked Live update this view. ' : 'Last conversion: editing a live control returns to Original + edits. ') +
     (!b ? 'Not converted yet.' : dirtySaveId === id ? 'Saving library edits…' : !b.current ? 'Changed since conversion. Convert to preview the new build.' : 'Conversion is up to date.') +
-    (!b ? ' Nothing is installed by editing.' : same ? ' The last conversion is installed.' : ' This conversion is not installed.') + (!edit && stage.surfaceIssue ? ' ' + stage.surfaceIssue : '');
+    (!b ? ' Nothing is installed by editing.' : same ? ' The last conversion is installed.' : ' This conversion is not installed.') + (!edit && stage.surfaceIssue ? ' ' + stage.surfaceIssue : '') + (!edit && b?.fur?.coat && !b.pictures.includes('model_coatpreview.bin') ? ' Made before the fur preview: convert again to see its fur here.' : '');
   const reset = $('#resetStudioView');
   if (reset) reset.disabled = !webglAvailable || !A || shownAvatar !== A.id;
   updateCompare();
@@ -1268,28 +1399,67 @@ if (resetViewButton) resetViewButton.onclick = guard(async () => {
 });
 
 async function onPick(p) {
+  if(!A||show!=='source'||shownAvatar!==A.id||!$('#busy').hidden)return;
   if (glowPicking) return glowAt(p);
   unpick();
-  if (!p || !A || p.part == null) return;
-  const id = A.id, r = await call(`/api/avatar/${id}/piece`, { part: p.part, triangle: p.triangle });
-  if (A.id !== id || !r.triangles.length) return;
-  const part = A.info.parts.find((x) => x.id === p.part);
-  picked = { part: p.part, seed: p.triangle, triangles: r.triangles };
+  if (!p || p.part == null) return;
+  const id=A.id,opening=openNumber,loading=loadNumber,serial=pickSerial,source=A.fur_source_sha256||A.source_sha256;
+  const part=A.info.parts.find(x=>x.id===p.part);
+  if(!part||!Number.isInteger(p.triangle)||p.triangle<0||p.triangle>=part.tris||A.settings.hidden.includes(p.part))return;
+  const active=()=>A?.id===id&&shownAvatar===id&&show==='source'&&openNumber===opening&&loadNumber===loading&&pickSerial===serial&&!glowPicking;
+  const status=$('#pickStatus');
+  let triangles=pickCache.get(p.part)?.get(p.triangle);
+  if(!triangles){
+    status.textContent='Selecting mesh piece…';status.hidden=false;
+    // Do not expose destructive buttons until the exact source component arrives.
+    // Tiny immediate highlight on the actual triangle. The overlay doesn't block clicks.
+    stage.mark(p.part,[p.triangle]);
+    try{
+      const r=await call('/api/avatar/'+id+'/piece',{part:p.part,triangle:p.triangle,source_sha256:source});
+      if(!active())return;
+      if(!Array.isArray(r.triangles)||!r.triangles.length){unpick();if(r.reason)toast(r.reason);return;}
+      triangles=r.triangles;
+      if(!triangles.includes(p.triangle)||triangles.some(t=>!Number.isInteger(t)||t<0||t>=part.tris)){unpick();toast('The mesh piece no longer matches this preview. Reopen the avatar.',true);return;}
+      if(pickCacheSize+triangles.length>500000){pickCache.clear();pickCacheSize=0;}
+      if(triangles.length<=500000){
+        if(!pickCache.has(p.part))pickCache.set(p.part,new Map());
+        const m=pickCache.get(p.part);
+        for(const t of triangles)if(!m.has(t)){m.set(t,triangles);pickCacheSize++;}
+      }
+    }catch(e){if(active()){unpick();toast(e.message,true);}return;}
+  }
+  if(!active())return;
+  status.hidden=true;
+  picked = { part: p.part, seed: p.triangle, triangles };
   $('#picked strong').textContent = part.material_name || part.name;
-  $('#picked span').textContent = `This piece has ${num(r.triangles.length)} of its ${num(part.tris)} triangles.`;
-  $('#hidePiece').hidden = r.triangles.length >= part.tris;
+  $('#picked span').textContent = 'This piece has '+num(triangles.length)+' of its '+num(part.tris)+' triangles.';
+  $('#hidePiece').hidden = triangles.length >= part.tris;
   $('#picked').hidden = false;
-  stage.mark(p.part, r.triangles);
+  $('#furPiece').textContent = furConfig().amount&&furOn(furConfig(),p.part)>0 ? 'No fur here' : 'Fur here';
+  $('#furPiece').disabled = !part.skinned;
+  stage.mark(p.part, triangles);
 }
-function unpick() { picked = null; $('#picked').hidden = true; stage.mark(null); }
+function unpick() {
+  ++pickSerial;picked=null;$('#picked').hidden=true;
+  const status=$('#pickStatus');if(status)status.hidden=true;
+  stage.pendingPick=null;stage.mark(null);
+}
 
 // ---------------------------------------------------------------- buttons
 $('#add').onclick = $('#addBig').onclick = () => $('#pickVrm').click();
 $('#pickVrm').onchange = (e) => { add(e.target.files[0]); e.target.value = ''; };
 $('#unpick').onclick = unpick;
 $('#more').onclick = guard(() => setAdvanced(!S.advanced));
-$('#hidePiece').onclick = () => { (pieces[picked.part] ||= []).push(picked); unpick(); saveCut(); };
+$('#furPiece').onclick = () => {
+  if(!picked)return;
+  const f=furConfig(),id=picked.part,on=f.amount&&furOn(f,id)>0;
+  if(!f.amount)setFur({amount:60,mode:'pick',parts:{}},{label:'fur'});
+  setFurPart(id,on?0:1);unpick();$('#furEditor').open=true;drawFur();
+  toast(on?'No fur on this part.':'Fur on this part.');
+};
+$('#hidePiece').onclick = () => { if(!picked)return;(pieces[picked.part] ||= []).push(picked); unpick(); saveCut(); };
 $('#hidePart').onclick = () => {
+  if(!picked)return;
   const s = A.settings;
   if (s.hidden.length + 1 >= A.info.parts.length) return toast('At least one part has to stay.', true);
   s.hidden = [...s.hidden, picked.part];
@@ -1360,15 +1530,16 @@ $('#install').onclick = guard(async () => {
   busy('Copying into the game');
   const r = await call(`/api/avatar/${id}/install`, { target: t });
   busy(null);
-  take(r);
+  take(r);lab?.reloadGameplay();
   const less = r.result.left_out;
-  toast(`Installed. Start the game, play as ${NAME[t]} and press F2.` + (less.length ? ` Your avatar mod is older and leaves out: ${less.join(', ')}.` : ''), less.length > 0);
+  toast(`Installed. Start the game, play as ${NAME[t]} and press F2.` + (r.result.added_vise ? ' VISE, which the fur needs, was added to your launcher.' : '') + (less.length ? ` Your avatar mod is older and leaves out: ${less.join(', ')}.` : ''), less.length > 0);
 });
 $('#remove').onclick = guard(async () => {
   if (!await ask(`Remove ${A.name}?`, 'The copy in this library and everything made from it go to the Recycle Bin. Your original VRM file isn\'t touched.', 'Remove')) return;
   const id=A.id; const s = await call(`/api/avatar/${id}/remove`, {});
   editHistory.forget(id);for(const key of expressionLevels.keys())if(key.startsWith(id+'/'))expressionLevels.delete(key);
   const label = $('#studioSelection'); if (label) label.textContent = label.title = '';
+  if($('#guidedTarget'))$('#guidedTarget').textContent='';
   lab?.leave(); A = null; shownAvatar = null; ++openNumber; ++loadNumber; drawHistoryButtons();
   stage.clear();
   unpick();
@@ -1396,14 +1567,14 @@ function drawMod() {
 // ---------------------------------------------------------------- updates
 const link = (text, url) => make('a', { textContent: text, href: /^https:\/\/github\.com\//.test(url) ? url : '#', target: '_blank', rel: 'noopener' });
 function updateWords(u) {
-  if (u.app) return `Stand-In ${u.app.version} is out${u.app.test ? ' (test version)' : ''}, you have ${S.version}. ${u.mod ? 'There is a newer avatar mod in it too.' : u.same_mod ? 'The avatar mod in it is the one you have.' : 'The avatar mod comes with it.'}`;
-  if (u.mod) return `Your avatar mod is older than the one in Stand-In ${u.mod.version}. ${u.how ? '' : 'Close the game and start "1 Install the avatar mod" from that download.'}`;
+  if (u.app) return `Stand-In ${u.app.version} is out${u.app.test ? ' (test version)' : ''}, you have ${S.version}. ${u.willUpdateMod || u.mod ? 'Update installs the matching avatar mod too.' : u.same_mod ? 'The avatar mod in it is the one you have.' : 'The avatar mod comes with it.'}`;
+  if (u.mod) return `Your avatar mod is older than the one in Stand-In ${u.mod.version}. ${u.how ? '' : 'A verified matching runtime is required for automatic updating.'}`;
   return '';
 }
 let updating = false;
 async function runUpdate(u) {
-  const r = u.app || u.mod, app = u.how === 'app';
-  if (!await ask(app ? `Update to ${r.version}?` : 'Update the avatar mod?', `${u.mod ? 'Close the game and VIper first. ' : ''}${app ? 'Stand-In downloads the new version from GitHub, checks it, puts it in and starts again.' : 'The newer mod is already here and only has to be put in.'} ${u.mod ? 'The old mod is backed up, you can go back to it in Settings. ' : ''}Your avatars and settings stay.`, 'Update')) return;
+  const r = u.app || u.mod, app = u.how === 'app', both = !!(u.willUpdateMod || u.mod);
+  if (!await ask(app ? `Update Stand-In${both?' and avatar mod':''} to ${r.version}?` : 'Update the avatar mod?', `${S.mod?.found?'Close the game, launcher and VIper first. ':''}${app?'Stand-In downloads and verifies the new release, installs it and restarts. ':'The matching mod is already bundled. '}${both?'Both previous files are backed up and restored if update/restart fails. ':''}Your avatars and settings stay.`, 'Update')) return;
   if ($('#settings').open) $('#settings').close();
   const box = $('#update'), say = make('span'), bar = make('progress', { max: 100, value: 1 });
   const stop = (text) => { updating = false; say.textContent = text; box.replaceChildren(say, updateButton(u, 'Try again'), link('Releases', u.page)); };
@@ -1434,7 +1605,7 @@ function updateButton(u, text = 'Update') {
   b.onclick = guard(() => runUpdate(u));
   return b;
 }
-const updateWays = (u) => (u.how ? [updateButton(u), link('What\'s new', (u.app || u.mod).url)] : [link('Get it', (u.app || u.mod).url)]);
+const updateWays = (u) => (u.how ? [updateButton(u,u.how==='app'&&u.willUpdateMod?'Update app + mod':'Update'), link('What\'s new', (u.app || u.mod).url)] : [make('span',{className:'small',textContent:u.howReason||'No verified automatic update is available.'}),link('Release notes',(u.app||u.mod).url)]);
 function drawUpdate(u) {
   if (updating) return;
   const box = $('#update'), r = u.app || u.mod;
@@ -1508,9 +1679,9 @@ $('#saveGameExpressions').onclick=guard(async()=>{
   } catch(e){drawGameExpressions({reason:e.message+' Reload values before trying again.'});}
   finally{gameExprBusy=false;$('#reloadGameExpressions').disabled=false;}
 });
-$('#openSettings').onclick = () => { $('#gameExpressions').open=false; ++gameExprLoad; gameExpr=null; drawMod(); $('#setUpdates').checked = S.check_updates; $('#updateText').textContent = ''; $('#setGame').value = S.game.folder || ''; $('#setBlender').value = S.blender || ''; $('#setError').textContent = ''; $('#settings').showModal(); };
+$('#openSettings').onclick = () => { $('#gameExpressions').open=false; ++gameExprLoad; gameExpr=null; drawMod(); $('#setUpdates').checked = S.check_updates; $('#updateText').textContent = ''; $('#setGame').value = S.game.folder || ''; $('#setBlender').value = S.blender || ''; $('#setLauncher').value = S.launcher || ''; $('#setError').textContent = ''; $('#settings').showModal(); };
 $('#setSave').onclick = async () => {
-  try { take(await call('/api/config', { game: $('#setGame').value, blender: $('#setBlender').value, check_updates: $('#setUpdates').checked })); $('#settings').close(); } catch (e) { $('#setError').textContent = e.message; }
+  try { take(await call('/api/config', { game: $('#setGame').value, blender: $('#setBlender').value, launcher: $('#setLauncher').value, check_updates: $('#setUpdates').checked })); $('#settings').close(); } catch (e) { $('#setError').textContent = e.message; }
 };
 let drag = 0;
 addEventListener('dragenter', (e) => { e.preventDefault(); drag++; $('#stage').classList.add('drop'); });

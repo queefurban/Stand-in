@@ -4,6 +4,7 @@ import { GLTFLoader } from '/ui/vendor/loaders/GLTFLoader.js';
 import { OrbitControls } from '/ui/vendor/controls/OrbitControls.js';
 import { roughness, tuneMaterial, setGlowMask, readSurface } from '/ui/preview-material.js';
 import { ExpressionPreview, emptyExpressionCapabilities } from '/ui/preview-expression.js';
+import { FurPreview, remember } from '/ui/preview-fur.js';
 import { MotionPreview, emptyMotionCapabilities, wetRoughness } from '/ui/preview-motion.js';
 
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
@@ -44,6 +45,65 @@ function worldPointReader(o,epoch) {
     }
     return v.applyMatrix4(o.bindMatrixInverse).applyMatrix4(o.matrixWorld);
   };
+}
+
+// Cache only exact posed vertex positions, never a guessed/static skinned bounding sphere.
+const pickCaches=new WeakMap();let pickTmp=null;
+function signature(o){
+  const g=o.geometry;
+  return [...o.matrixWorld.elements, g.attributes.position.version,
+    ...Object.values(g.morphAttributes.position||[]).map(x=>x.version), ...(o.morphTargetInfluences||[]),
+    ...(o.isSkinnedMesh?[...o.bindMatrix.elements,...o.bindMatrixInverse.elements,
+      ...o.skeleton.bones.flatMap(b=>b.matrixWorld.elements),...o.skeleton.boneInverses.flatMap(b=>b.elements)]:[])];
+}
+function exactPositions(o,epoch){
+  const sig=signature(o),old=pickCaches.get(o);
+  if(old&&sig.length===old.sig.length&&sig.every((v,i)=>v===old.sig[i]))return old;
+  const count=o.geometry.attributes.position.count,xyz=new Float64Array(count*3),v=new THREE.Vector3(),read=worldPointReader(o,epoch);
+  const box=new THREE.Box3();
+  for(let i=0;i<count;i++){
+    read(i,v);
+    if(!Number.isFinite(v.x+v.y+v.z))return null;
+    xyz[i*3]=v.x;xyz[i*3+1]=v.y;xyz[i*3+2]=v.z;box.expandByPoint(v);
+  }
+  const data={sig,xyz,box,index:null,blocks:null};pickCaches.set(o,data);return data;
+}
+function blockBounds(o,data){
+  const g=o.geometry,idx=g.index,arr=idx?.array||o.userData.index;
+  const start=Math.max(0,Math.floor(g.drawRange.start/3)*3),end=Math.min(arr.length,start+g.drawRange.count);
+  if(data.index===arr&&data.version===idx?.version&&data.start===start&&data.end===end)return data.blocks;
+  const blocks=[],P=data.xyz;
+  // Source face order is preserved; this is a conservative exact AABB for each block.
+  for(let l=start;l+2<end;l+=384){
+    const r=Math.min(end,l+384),lo=[Infinity,Infinity,Infinity],hi=[-Infinity,-Infinity,-Infinity];
+    for(let t=l;t<r;t++){const j=arr[t]*3;for(let k=0;k<3;k++){const x=P[j+k];if(x<lo[k])lo[k]=x;if(x>hi[k])hi[k]=x;}}
+    blocks.push({l,r,box:new THREE.Box3(new THREE.Vector3(...lo),new THREE.Vector3(...hi))});
+  }
+  Object.assign(data,{index:arr,version:idx?.version,start,end,blocks});return blocks;
+}
+function exactHit(raycaster, meshes){
+  const {ray}=raycaster,{a,b,c,point,bary}=pickTmp??={a:new THREE.Vector3(),b:new THREE.Vector3(),c:new THREE.Vector3(),point:new THREE.Vector3(),bary:new THREE.Vector3()},epoch=++boundsEpoch;
+  let best=null,bestDistance=raycaster.far;
+  for(const o of meshes){
+    if(!o.visible||!o.geometry.attributes.position)continue;
+    const data=exactPositions(o,epoch);if(!data||!ray.intersectsBox(data.box))continue;
+    const arr=o.geometry.index?.array||o.userData.index,P=data.xyz;
+    for(const block of blockBounds(o,data)){
+      if(!ray.intersectsBox(block.box))continue;
+      for(let i=block.l;i+2<block.r;i+=3){
+        const ia=arr[i],ib=arr[i+1],ic=arr[i+2];
+        a.fromArray(P,ia*3);b.fromArray(P,ib*3);c.fromArray(P,ic*3);
+        if(!ray.intersectTriangle(a,b,c,false,point))continue;
+        const distance=ray.origin.distanceTo(point);
+        if(distance<raycaster.near||distance>=bestDistance)continue;
+        let uv=null;const attr=o.geometry.attributes.uv;
+        if(attr&&THREE.Triangle.getBarycoord(point,a,b,c,bary))
+          uv=new THREE.Vector2(attr.getX(ia)*bary.x+attr.getX(ib)*bary.y+attr.getX(ic)*bary.z,attr.getY(ia)*bary.x+attr.getY(ib)*bary.y+attr.getY(ic)*bary.z);
+        bestDistance=distance;best={object:o,faceIndex:Math.floor(i/3),uv,distance};
+      }
+    }
+  }
+  return best;
 }
 
 // Texture.dispose releases the GL texture, not GLTFLoader's decoded native
@@ -89,17 +149,32 @@ export class Stage {
     this.back = new THREE.DirectionalLight(0x9cc4ff, 0.9);
     this.back.position.set(-1.6, 1.4, -2.2);
     this.scene.add(this.sky, this.sun, this.back, this.shadow());
-    this.flags = { wire: false, night: false, walk: false };
+    this.flags = { wire: false, night: false, walk: false, fur: true };
     this.hidden = new Set();
     this.cut = {};
     this.loads = 0;
+    this.fur = new FurPreview(() => { this.fur.show(this.flags.fur); this.apply(); this.onFur?.(this.fur); });
+    this.furColours = 0;
     new ResizeObserver(() => this.size()).observe(canvas.parentElement);
+    window.addEventListener("resize",()=>this.size());
     let down = null;
-    canvas.addEventListener('pointerdown', (e) => { down = [e.clientX, e.clientY]; });
-    canvas.addEventListener('pointerup', (e) => {
-      if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) < 4) onPick(this.pick(e));
-      down = null;
+    this.onPick=onPick;this.pendingPick=null;
+    const cancel=()=>{down=null;};
+    canvas.addEventListener('pointerdown',e=>{
+      if(down||!e.isPrimary||e.button!==0){cancel();return;}
+      down={id:e.pointerId,x:e.clientX,y:e.clientY,drag:false};
     });
+    canvas.addEventListener('pointermove',e=>{
+      if(down&&e.pointerId===down.id&&Math.hypot(e.clientX-down.x,e.clientY-down.y)>5)down.drag=true;
+    });
+    canvas.addEventListener('pointerup',e=>{
+      const hit=down;cancel();
+      if(!hit||hit.drag||e.pointerId!==hit.id||e.button!==0||Math.hypot(e.clientX-hit.x,e.clientY-hit.y)>5||this.kind!=='source')return;
+      this.pendingPick={clientX:e.clientX,clientY:e.clientY,loads:this.loads,color:this.colorPicking};
+      this.draw();
+    });
+    for(const name of ['pointercancel','lostpointercapture','wheel'])canvas.addEventListener(name,cancel);
+    window.addEventListener('blur',cancel);
     this.size();
   }
 
@@ -120,6 +195,8 @@ export class Stage {
   size() {
     const b = this.canvas.parentElement.getBoundingClientRect();
     if (!b.width || !b.height) return;
+    const ratio=Math.min(devicePixelRatio,2);
+    if(this.r.getPixelRatio()!==ratio)this.r.setPixelRatio(ratio);
     this.r.setSize(b.width, b.height, false);
     this.cam.aspect = b.width / b.height;
     this.cam.updateProjectionMatrix();
@@ -142,6 +219,9 @@ export class Stage {
       if(wind?.tick(t,advance)) this.draw();
       if (this.portraitDirty) this.paintFrame();
       this.r.render(this.scene, this.cam);
+      // Intersect exactly the pose/camera that was just rendered, not stale skin bounds.
+      const pending=this.pendingPick;this.pendingPick=null;
+      if(pending&&pending.loads===this.loads&&this.kind==='source')this.onPick(this.pick(pending,pending.color));
     });
   }
 
@@ -162,6 +242,7 @@ export class Stage {
 
   clear() {
     this.loads++;
+    this.pendingPick=null;
     if (!this.model&&!this.owned) return;
     if(this.model) {
       this.scene.remove(this.model);
@@ -171,11 +252,13 @@ export class Stage {
     finally {releaseDecoded(this.bitmapLease);}
     this.owned=this.bitmapLease=null;
     this.pictureJobs=this.pictureSlots=this.pictureOwned=null;
+    this.fur.clear();
     this.expressionPreview = this.motionPreview = null;
     this.weatherWetness = 0;
     this.frameBounds = this.fitBounds = this.previewNodes = this.posed = null;
     this.portraitDirty = false;
     this.model = this.bones = this.tint = null;
+    this.tints=new Map();
     this.meshes = [];
     this.floor.visible = false;
     this.draw();
@@ -309,6 +392,7 @@ export class Stage {
       const i=g.parser.associations.get(o)?.nodes;
       if(Number.isInteger(i)&&!o.isMesh&&!motionNodes.has(String(i)))motionNodes.set(String(i),o);
     });
+    if(kind==='source'){this.fur.rest=remember(this.meshes,root);this.humanoid=g.parser.json.asset?.extras?.standinHumanoid;}
     this.motionPreview=kind==='source' ? new MotionPreview(g,this.meshes,motionNodes,root,this.expressionPreview) : null;
     this.weatherWetness=0;
     this.ctl.update();
@@ -580,7 +664,20 @@ export class Stage {
       o.userData.glow0?.map===replaced||Object.values(o.material).includes(replaced))) {
       if(this.owned.delete(replaced)){this.pictureOwned.delete(replaced);replaced.dispose();}
     }
+    if (slot !== 'normal') this.furColours++;
     this.apply();
+    this.onFur?.(null);
+  }
+
+  // The live fur of the original. what: {fur, kinds, chains, height}; null = nothing to show.
+  growFur(what) {
+    if (this.kind !== 'source' || !this.model) return;
+    const cutName = Object.entries(this.cut).map(([p, l]) => p + ':' + l.size + ':' + [...l].reduce((a, t) => (a * 31 + t) | 0, 7)).join();
+    this.fur.want(this, { ...what, nodes: this.previewNodes, humanoid: this.humanoid, hidden: [...this.hidden], cut: this.cut, cutName });
+  }
+  async builtFur(url) {
+    const mine = this.loads;
+    return this.kind === 'build' && this.meshes.length === 1 && this.fur.built(url, this.meshes[0], () => mine === this.loads);
   }
 
   hasNormalMaps() {
@@ -609,6 +706,7 @@ export class Stage {
   set(flag, on) {
     if(flag==='walk' && on && this.motionPreview?.clip!=='idle')this.motionPreview?.set('idle');
     this.flags[flag] = on;
+    if (flag === 'fur') { this.fur.show(on); this.onFur?.(null); }
     if (flag === 'walk' && !on && this.bones) this.stand();
     this.apply();
   }
@@ -630,6 +728,7 @@ export class Stage {
       o.material.wireframe = this.flags.wire;
       o.material.emissiveIntensity = this.kind === 'source' && this.flags.glow === false ? 0 : night ? 1.6 : 0.25;
       if (o.userData.preview) o.userData.preview.siExposure.value=o.material.emissiveIntensity;
+      this.fur?.light(o.material.emissiveIntensity, this.flags.wire);
       const lit = this.kind === 'source' && this.lit!=null && this.lit === p;
       if (o.userData.baseColor) o.material.color.copy(o.userData.baseColor).multiplyScalar(lit ? 1.9 : 1);
       if (this.kind === 'source') this.trim(o, this.cut[p]);
@@ -651,27 +750,55 @@ export class Stage {
 
   // tints one piece, so it's clear what "this piece" means
   mark(part, triangles) {
-    if (this.tint) { this.tint.removeFromParent(); this.tint.geometry.dispose(); this.tint.material.dispose(); this.tint = null; }
-    const o = part != null && this.kind === 'source' && this.meshes?.find((m) => m.userData.part === part);
-    if (o) {
-      const g = new THREE.BufferGeometry(), all = o.userData.index, idx = new Uint32Array(triangles.length * 3);
-      for (const [k, a] of Object.entries(o.geometry.attributes)) g.setAttribute(k, a);
-      triangles.forEach((t, i) => { for (let c = 0; c < 3; c++) idx[i * 3 + c] = all[t * 3 + c]; });
-      g.setIndex(new THREE.BufferAttribute(idx, 1));
-      const m = new THREE.MeshBasicMaterial({ color: 0xffb35c, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthFunc: THREE.LessEqualDepth, polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 });
-      this.tint = o.isSkinnedMesh ? new THREE.SkinnedMesh(g, m) : new THREE.Mesh(g, m);
-      if (o.isSkinnedMesh) this.tint.bind(o.skeleton, o.bindMatrix);
-      this.tint.frustumCulled = false;
-      o.add(this.tint);
+    this.tints??=new Map();
+    for(const tint of this.tints.values())tint.visible=false;
+    if(part!=null&&this.kind==='source'&&triangles?.length){
+      for(const o of this.meshes||[]){
+        if(!o.visible||o.userData.part!==part)continue;
+        let tint=this.tints.get(o),g=tint?.geometry;
+        const all=o.userData.index;
+        if(!tint){
+          g=new THREE.BufferGeometry();
+          for(const [k,a] of Object.entries(o.geometry.attributes))g.setAttribute(k,a);
+          g.morphAttributes=o.geometry.morphAttributes;g.morphTargetsRelative=o.geometry.morphTargetsRelative;
+          g.setIndex(new THREE.BufferAttribute(new Uint32Array(all.length),1).setUsage(THREE.DynamicDrawUsage));
+          const m=new THREE.MeshBasicMaterial({color:0xffb35c,transparent:true,opacity:.55,side:THREE.DoubleSide,depthFunc:THREE.LessEqualDepth,polygonOffset:true,polygonOffsetFactor:-2,polygonOffsetUnits:-2,depthWrite:false});
+          tint=o.isSkinnedMesh?new THREE.SkinnedMesh(g,m):new THREE.Mesh(g,m);
+          if(o.isSkinnedMesh){tint.bindMode=o.bindMode;tint.bind(o.skeleton,o.bindMatrix);}
+          if(o.morphTargetInfluences)tint.morphTargetInfluences=o.morphTargetInfluences;
+          tint.frustumCulled=false;o.add(tint);this.tints.set(o,tint);
+        }
+        const idx=g.index.array,gone=this.cut[part];let n=0;
+        for(const t of triangles)if(Number.isInteger(t)&&t>=0&&3*t+2<all.length&&!gone?.has(t)){
+          idx[n++]=all[t*3];idx[n++]=all[t*3+1];idx[n++]=all[t*3+2];
+        }
+        g.setDrawRange(0,n);g.index.clearUpdateRanges();g.index.addUpdateRange(0,n);g.index.needsUpdate=true;
+        tint.visible=n>0;
+      }
     }
     this.draw();
   }
 
   // The colour picture of a material as pixels. At most 1024 wide, that is enough to look at.
+  // the same for any other picture, for the glow of the fur
+  pixelsOf(t) {
+    this.otherPixels ??= new WeakMap();
+    const im = t?.image; if (!im) return null;
+    if (!this.otherPixels.has(im)) {
+      const k = Math.min(1, 1024 / Math.max(im.width, im.height)), c = document.createElement('canvas');
+      c.width = Math.max(1, Math.round(im.width * k)); c.height = Math.max(1, Math.round(im.height * k));
+      const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(im, 0, 0, c.width, c.height);
+      this.otherPixels.set(im, { w: c.width, h: c.height, d: g.getImageData(0, 0, c.width, c.height).data });
+    }
+    return this.otherPixels.get(im);
+  }
+
   pixels(o) {
     const im = o.material.map?.image;
     if (!im) return null;
     if (o.userData.pix?.from !== im) {
+      const shared=this.meshes.find(x=>x.userData.pix?.from===im);
+      if(shared){o.userData.pix=shared.userData.pix;return o.userData.pix;}
       const k = Math.min(1, 1024 / Math.max(im.width, im.height)), c = document.createElement('canvas');
       c.width = Math.max(1, Math.round(im.width * k)); c.height = Math.max(1, Math.round(im.height * k));
       const g = c.getContext('2d', { willReadFrequently: true });
@@ -689,6 +816,7 @@ export class Stage {
       o.userData.glowSetting=s;
       this.applyGlow(o);
     }
+    this.furColours++; this.onFur?.(null);
     this.draw();
   }
 
@@ -710,15 +838,18 @@ export class Stage {
 
   light(part) { this.lit = part; if (this.kind === 'source') this.apply(); }
 
-  pick(e) {
+  pick(e,wantColor=this.colorPicking) {
     if (this.kind !== 'source' || !this.model) return null;
     const b = this.canvas.getBoundingClientRect(), ray = new THREE.Raycaster();
+    if(!b.width||!b.height||e.clientX<b.left||e.clientX>b.right||e.clientY<b.top||e.clientY>b.bottom)return null;
+    this.scene.updateMatrixWorld(true);this.cam.updateMatrixWorld(true);
     ray.setFromCamera(new THREE.Vector2(((e.clientX - b.left) / b.width) * 2 - 1, 1 - ((e.clientY - b.top) / b.height) * 2), this.cam);
-    const hit = ray.intersectObjects(this.meshes.filter((o) => o.visible), false)[0];
+    const hit=exactHit(ray,this.meshes);
     if (!hit) return null;
     const u = hit.object.userData;
     let color = null;
-    const p = hit.uv && this.pixels(hit.object);
+    let p=null;
+    if(wantColor&&hit.uv)try{p=this.pixels(hit.object);}catch(e){console.warn("Source colour unavailable",e);}
     if (p) {
       const at = hit.object.material.map.transformUv(hit.uv.clone()), sum = [0, 0, 0];
       const x = Math.min(p.w - 1, Math.floor(at.x * p.w)), y = Math.min(p.h - 1, Math.floor(at.y * p.h));

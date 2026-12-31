@@ -64,7 +64,7 @@ test('System / Light / Dark; keyboard, canvas, dialog contrast and new-port pers
   const set=mode=>run("themeMode.value='"+mode+"';themeMode.dispatchEvent(new Event('change'));");
   const is=(val)=>eventually(async()=>assert.equal(await run('document.documentElement.dataset.theme'),val));
   await osMode('dark'); await visit(a.url); await is('dark');
-  assert.equal(await run('themeMode.value'),'system');
+  assert.equal(await run('themeMode.value'),'dark');await set('system');
   assert.equal(await run('themeMode.labels.length > 0 && themeMode.tagName === "SELECT"'),true);
   await osMode('light'); await is('light');
   await run("document.querySelector('#settings').showModal();themeMode.focus();");

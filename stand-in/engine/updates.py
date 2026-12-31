@@ -38,11 +38,15 @@ def read(answer):
         name = "Stand-In-" + ".".join(map(str, v)) + ".zip"
         z = next((a for a in r["assets"] if isinstance(a, dict) and a.get("name") == name), {})
         size, h = z.get("size"), re.fullmatch(r"sha256:([0-9a-f]{64})", str(z.get("digest") or "").lower())
+        described=re.search(r"Stand-In ZIP SHA-256:\s*\x60?([0-9a-f]{64})\b",text,re.I)
+        listed=h.group(1) if h else None
+        declared=described.group(1).lower() if described else None
+        verified_digest=None if listed and declared and listed!=declared else listed or declared
         m = re.search(r"avatar mod in this release:\W*([0-9a-f]{64})\b", text, re.I)
         n = re.search(r"\*\*New in [^*\n]*\*\*\s*\n((?:\s*[-*] [^\n]*\n?)+)", text)
         news = [re.sub(r"\[([^\]]*)\]\([^)]*\)|[*`]", lambda k: k.group(1) or "", x.strip()[2:]).strip()[:240] for x in n.group(1).strip().splitlines() if x.strip()][:6] if n else []
         out.append(dict(version=".".join(map(str, v)), url=f"{PAGE}/tag/{urllib.request.quote(str(r['tag_name']))}", test=bool(r.get("prerelease")), mod=m.group(1).lower() if m else None, news=news,
-                        zip=str(z.get("browser_download_url") or "") or None, size=size if isinstance(size, int) else 0, sha=h.group(1) if h else None))
+                        zip=str(z.get("browser_download_url") or "") or None, size=size if isinstance(size, int) else 0, sha=verified_digest))
     return sorted(out, key=lambda r: number(r["version"]), reverse=True)
 
 

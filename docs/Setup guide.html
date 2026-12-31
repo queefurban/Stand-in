@@ -192,6 +192,7 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
 <li>Drag your <code>.vrm</code> file into the window, or press <b class="ui">Add a VRM</b>. <b>(1)</b></li>
 <li>Choose who your avatar replaces: <b class="ui">Jason</b> or <b class="ui">Lucia</b>. <b>(2)</b></li>
 <li>Look at the list <b>Show or hide</b> and untick what you don't want in the game, for example a second outfit.</li>
+<li><b>Fur, if you want it:</b> open <b class="ui">Fur</b> under Looks and move the slider. See <a href="#fur">Fur</a>.</li>
 <li>Press <b class="ui">Convert for Jason</b> or <b class="ui">Convert for Lucia</b>. <b>(3)</b> It takes about half a minute to three minutes.</li>
 <li>Now you see the model the way the game gets it. Drag to turn it, and press <b class="ui">Walk</b> to see it move.</li>
 <li>Make sure the game is closed, then press <b class="ui">Install as Jason</b> or <b class="ui">Install as Lucia</b>. <b>(4)</b> Stand-In asks once more. Say yes.</li>
@@ -203,6 +204,16 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
 </figure>
 <div class="done"><p><b>Part 3 is done when</b> the top right shows your avatar's name next to Jason or Lucia.</p></div>
 <p>Want both? Add a second avatar and install it for the other one. A character without an avatar just stays the original.</p>
+
+<h3 id="fur">Fur</h3>
+<p>Your avatar can get a coat of up to 296,000 real hairs. They have the colours of your avatar and move with everything it does. Jason and Lucia can each have one.</p>
+<ol class="steps">
+<li>Open <b class="ui">Fur</b> under Looks and move the slider. All the way to the right is the full coat. The model shows it right away, and the <b class="ui">Fur</b> button above it hides it in the view.</li>
+<li>Stand-In picks the furry parts by itself and leaves eyes, nose, paw pads, claws and clothes bare. Look at the list and correct a tick if something is wrong.</li>
+<li>Press <b class="ui">Convert</b>. Converting with fur takes about two minutes; Last conversion then shows the finished coat. Then press <b class="ui">Install</b>.</li>
+</ol>
+<p>You don't have to download anything for it. The fur is drawn by a small plugin that needs <b>VISE</b>, a plugin loader. Stand-In puts both into your launcher's folder. If you have VISE already, it stays as it is, but it has to be version 1.2.1 or newer.</p>
+<p>In the game the fur comes a few seconds after the avatar. When you start the game, the one you don't play is without fur until you have switched once. A full coat costs frame rate: if the game gets too slow, use fewer hairs.</p>
 
 <h3 id="vrm">How do I get a VRM?</h3>
 <p>A VRM is an avatar file that says which bone is the hand, the knee or the head. The game needs to know that.</p>
@@ -278,6 +289,12 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
 <li>Change into the character's default outfit and press F2 again. Other outfits don't always work.</li>
 <li>Close the game. In Stand-In, open the list <b>Something looks wrong in the game?</b> and pick <b>The avatar doesn't show up</b>. It reads the mod's log and tells you the reason.</li></ul></td></tr>
 <tr><td>Fur, seams or skin look too ridged in side light</td><td>Try <b>Normal map strength</b> at 50%. At 100% the original mapped detail is kept; at 0% it is flat. This changes shading, not the shape of the mesh. The material must have a normal map. Convert and install the avatar again to see the new strength in the game.</td></tr>
+<tr><td>The avatar is there, but without fur</td><td><ul>
+<li>Wait about ten seconds. After a switch or new clothes it takes a moment.</li>
+<li>Is it the one you don't play? Switch to them once.</li>
+<li>Look in Stand-In: does the last conversion say how many hairs it has? If not, move the slider, then Convert and Install.</li>
+<li>Do you start the game with the same launcher the fur was put into? Stand-In shows its folder in Settings, under Launcher folder.</li></ul></td></tr>
+<tr><td>Install says something about VISE or another mod loader</td><td>An older VISE has to be updated from <a href="https://github.com/letilav0/VISE/releases">its own page</a>. Another mod loader called xinput1_4.dll can't be there at the same time as the fur. You can always convert the avatar without fur.</td></tr>
 <tr><td>The avatar is there, but something looks off</td><td>Open Stand-In and pick what you see in the list <b>Something looks wrong in the game?</b>. It takes you to the right setting. Change one thing, press Convert again, then Install.</td></tr>
 <tr><td>Chest, waist, hips or arms look squeezed</td><td>If you changed body sliders in Unity, export the VRM again with the two Freeze Mesh boxes ticked, see <a href="#vrm">How do I get a VRM?</a>. If you updated from an earlier version, convert and install the avatar once more.</td></tr>
 <tr><td>The game crashes or freezes</td><td>Start it again and play a while without pressing F2. If it still crashes, it's probably not the avatar. If it only crashes with the avatar on, send a report, see below.</td></tr>
@@ -302,12 +319,12 @@ footer { margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line);
 <h2 id="undo">Take it all out again</h2>
 <p>Close the game and VIper first. You can stop after any step.</p>
 <ol class="steps">
-<li><b>Only the avatar:</b> open Stand-In and press <b class="ui">Undo</b> next to the character's name at the top right.</li>
+<li><b>Only the avatar:</b> open Stand-In and press <b class="ui">Undo</b> next to the character's name at the top right. If it had fur, that goes too, and so does VISE if Stand-In put it there and nothing else uses it by now.</li>
 <li><b>The avatar mod:</b> open <b>1 Install the avatar mod</b> and press <b class="ui">Undo</b>. The files from before come back.</li>
 <li><b>VIper:</b> open it and turn off the switch next to VODKA under <b>Your runtimes</b>. The game then starts without VIper and its mods.</li>
 </ol>
 
-<footer>Setup guide for the avatar mod, 2.2.0. VIper's part describes VIper Mod Manager 0.3.15.</footer>
+<footer>Setup guide for the avatar mod, 2.4.0. VIper's part describes VIper Mod Manager 0.3.15.</footer>
 </main>
 </body>
 </html>

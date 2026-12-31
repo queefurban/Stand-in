@@ -1,4 +1,4 @@
-"""Install and undo, on a made-up game folder. py -I test_install.py <a copy of the real toml>
+"""Install and undo, on a made-up game folder. py -I test_install.py (an optional synthetic TOML fixture path may also be supplied)
 Works only inside a temporary folder; the real game is never touched."""
 import json
 import os
@@ -11,7 +11,8 @@ import install
 import mod
 from install import Installer, InstallError
 
-real = open(sys.argv[1], "rb").read()
+real = (open(sys.argv[1], "rb").read() if len(sys.argv) > 1 else
+        b'[mod]\r\nto = "glb:Vivid_lucia.glb"\r\njason_to = "glb:Muspo_jason.glb"\r\nnative_glow = 3\r\n')
 fails = 0
 
 
@@ -66,7 +67,9 @@ with tempfile.TemporaryDirectory(prefix="standin-test-") as root:
     c = changed()
     ok("Lucia: one line changed", len(c) == 1 and c[0][0] == b'to = "glb:Vivid_lucia.glb"' and c[0][1] == b'to = "glb:SI_fluffy_dragon_1_lucia.glb"')
     ok("line endings kept", read(toml).count(b"\r\n") == real.count(b"\r\n") and read(toml).count(b"\n") == real.count(b"\n"))
-    ok("files copied exactly", all(read(os.path.join(models, "SI_fluffy_dragon_1_lucia" + p)) == read(os.path.join(build, "model" + p)) for p in install.PARTS if p != "_e.tex"))
+    ok("files copied exactly", all(read(os.path.join(models, "SI_fluffy_dragon_1_lucia" + p)) == read(os.path.join(build, "model" + p)) for p in install.PARTS if p != "_e.tex" and p not in (install.weather_surface.EXTS + install.wet_color.EXTS)))
+    ok("untrusted/incomplete weather payload is not installed", all(not os.path.exists(os.path.join(models, "SI_fluffy_dragon_1_lucia" + p)) for p in install.weather_surface.EXTS))
+    ok("unverified weather and soaked color sidecars were not installed", all(not os.path.exists(os.path.join(models,"SI_fluffy_dragon_1_lucia"+ext)) for ext in install.weather_surface.EXTS+install.wet_color.EXTS))
     baks = [f for f in os.listdir(os.path.dirname(toml)) if "before-standin" in f]
     ok("settings backed up", len(baks) == 1 and read(os.path.join(os.path.dirname(toml), baks[0])) == real)
     ok("status says it is ours", I.status()["lucia"]["avatar"] == "a1" and I.status()["lucia"]["back_to"] == "Vivid_lucia.glb")

@@ -4,6 +4,7 @@ Download the release's zip from the project's GitHub page, check it against the 
 library, try whether the new version starts, then swap the files one by one with a backup of each. If anything goes wrong, the
 old files are put back. Only an unpacked release updates itself; a folder with the source is left alone."""
 import hashlib
+from pathlib import Path
 import json
 import os
 import re
@@ -69,10 +70,15 @@ def unpack(path, r, to):
     top = f"Stand-In-{r['version']}"
     try:
         with zipfile.ZipFile(path) as z:
-            total = 0
+            total = 0; seen=set()
             for i in z.infolist():
                 n = i.filename
                 part = n.rstrip("/").split("/")
+                key=n.rstrip("/").lower()
+                if key in seen or ((i.external_attr >> 16)&0o170000)==0o120000:raise InstallError("The download contains ambiguous or linked files." + AGAIN)
+                seen.add(key)
+                if any(re.fullmatch(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])",p.split(".")[0],re.I) for p in part):
+                    raise InstallError("The download contains unsupported device filenames." + AGAIN)
                 total += i.file_size
                 if part[0] != top or "\\" in n or ":" in n or any(p in ("", ".", "..") or p != p.rstrip(". ") for p in part) or total > 4 * MOST:
                     raise InstallError("The download holds something that doesn't belong there." + AGAIN)
@@ -82,8 +88,12 @@ def unpack(path, r, to):
             version = f.read().strip()
         good = version == r["version"] and all(os.path.isfile(os.path.join(d, *p)) for p in ((START,), (APP, "server.py"), (APP, "launch.ps1"), (APP, "ui", "index.html")))
         with open(os.path.join(d, MOD, "mod.json"), encoding="utf8") as f:
-            m = json.load(f)["files"]["viper_model_replacement.dll"].lower()
-        good = good and sha(os.path.join(d, MOD, "viper_model_replacement.dll")) == m and r.get("mod") in (None, m)
+            manifest=json.load(f)["files"]
+        m=manifest["viper_model_replacement.dll"].lower()
+        good = good and r.get("mod") in (None,m) and all(
+            re.fullmatch(r"[A-Za-z0-9_. -]+",n) and n not in (".","..") and
+            isinstance(w,str) and re.fullmatch(r"[0-9a-f]{64}",w.lower()) and
+            sha(os.path.join(d,MOD,n))==w.lower() for n,w in manifest.items())
     except (OSError, ValueError, KeyError, AttributeError, TypeError, zipfile.BadZipFile, NotImplementedError, RuntimeError):
         good = False
     if not good:
@@ -147,6 +157,7 @@ class Swap:
             had = [n for n in self.names if os.path.isfile(os.path.join(self.top, n))]
             for n in had:
                 put(os.path.join(self.top, n), os.path.join(self.keep, "files", n))
+                if sha(os.path.join(self.top,n))!=sha(os.path.join(self.keep,"files",n)):raise OSError("backup contents changed")
             with open(self.note, "w", encoding="utf8") as f:
                 json.dump(dict(top=self.top, had=had, names=self.names), f)
         except OSError as e:
@@ -170,6 +181,7 @@ class Swap:
                 p = os.path.join(d["top"], n)
                 if n in d["had"]:
                     put(os.path.join(self.keep, "files", n), p)
+                    if sha(p)!=sha(os.path.join(self.keep,"files",n)):raise OSError("restored file hash mismatch")
                 elif os.path.isfile(p):
                     os.remove(p)
             except OSError:
@@ -193,3 +205,51 @@ def prepare(r, work, tell):
     d = unpack(z, r, os.path.join(work, "new"))
     try_out(d, r["version"])
     return d
+
+
+class NativeCheckpoint:
+    """Exact app-initiated DLL and installation-record rollback."""
+    def __init__(self,mod,keep,after):
+        self.mod=mod;self.keep=keep;self.after=after
+        from release_tools import plain
+        self.dll=str(plain(mod.path));self.record=str(plain(mod.record))
+        self.before=sha(self.dll) if os.path.isfile(self.dll) else None
+        self.oldrecord=Path(self.record).read_bytes() if os.path.isfile(self.record) else None
+        os.makedirs(keep,exist_ok=False)
+        if self.before:
+            self.saved=os.path.join(keep,"previous.dll");put(self.dll,self.saved)
+            if sha(self.saved)!=self.before:raise InstallError("Could not verify the previous native DLL.")
+        if self.oldrecord is not None:
+            with open(os.path.join(keep,"previous-record.json"),"xb") as f:f.write(self.oldrecord)
+        with open(os.path.join(keep,"native-checkpoint.json"),"x",encoding="utf8") as f:
+            json.dump(dict(before=self.before,after=self.after,hadRecord=self.oldrecord is not None),f)
+    def changed(self):
+        now=sha(self.dll) if os.path.isfile(self.dll) else None
+        return now!=self.before or (Path(self.record).read_bytes() if os.path.isfile(self.record) else None)!=self.oldrecord
+    def back(self):
+        if not self.changed():return
+        now=sha(self.dll) if os.path.isfile(self.dll) else None
+        if now not in (self.before,self.after):raise InstallError("The native DLL changed outside this update. Previous files were preserved in the update backup.")
+        self.mod.guard()
+        if self.before:
+            if sha(self.saved)!=self.before:raise InstallError("Previous native DLL backup could not be verified.")
+            if now!=self.before:put(self.saved,self.dll)
+        elif now==self.after:
+            os.remove(self.dll)
+        if self.oldrecord is None:
+            if os.path.isfile(self.record):os.remove(self.record)
+        else:
+            saved=os.path.join(self.keep,"previous-record.json")
+            if Path(saved).read_bytes()!=self.oldrecord:raise InstallError("Previous mod record backup could not be verified.")
+            put(saved,self.record)
+        if self.changed():raise InstallError("Native rollback did not verify. The previous files were kept in the update backup.")
+
+class CombinedSwap:
+    def __init__(self,app,native):self.app,self.native=app,native
+    def back(self):
+        errs=[]
+        for part in (self.native,self.app):
+            if part:
+                try:part.back()
+                except Exception as e:errs.append(str(e))
+        if errs:raise InstallError("Automatic rollback needs attention: "+"; ".join(errs))

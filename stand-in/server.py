@@ -23,6 +23,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "engine"))
 import install  # noqa: E402
 import diagnostics  # noqa: E402
+import game_pose
+import release_tools as tools221
+import feel_calibration
+import feel_runtime_settings
+import library_copy
+import instance_guard
+import fur_choice
+import furpack
 import expression_settings  # noqa: E402
 import gameplay_presets  # noqa: E402
 import mod  # noqa: E402
@@ -39,8 +47,8 @@ UI = os.path.join(HERE, "ui")
 TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8", ".png": "image/png", ".jpg": "image/jpeg",
          ".glb": "model/gltf-binary", ".json": "application/json", ".txt": "text/plain; charset=utf-8", ".svg": "image/svg+xml"}
 PREVIEW_FORMAT = 5  # only the derived source GLB, never the conversion or an installed model
-BUILD_PICTURES = ("sheet.png", "sheet_n.png", "sheet_e.png", "model_s.tex", "portrait.png")
-SERVED = re.compile(r"^(preview\.glb|thumb\.png|textures/[0-9]+_(color|normal|glow)_[0-9a-f]+\.(png|jpg)|build/(jason|lucia)/(model\.glb|model_s\.tex|sheet\.png|sheet_n\.png|sheet_e\.png|portrait\.png|log\.txt))$")
+BUILD_PICTURES = ("sheet.png", "sheet_n.png", "sheet_e.png", "model_s.tex", "portrait.png", "model_coatpreview.bin")
+SERVED = re.compile(r"^(preview\.glb|thumb\.png|textures/[0-9]+_(color|normal|glow)_[0-9a-f]+\.(png|jpg)|build/(jason|lucia)/(model\.glb|model_s\.tex|model_coatpreview\.bin|sheet\.png|sheet_n\.png|sheet_e\.png|portrait\.png|log\.txt))$")
 ENGINE = 6  # goes up when the converter makes something new; finished avatars of an older one are marked as out of date
 # Every setting of an avatar: its start value, then True/False, a list of words, or (least, most); "auto" next to numbers means "work it out".
 OPTIONS = dict(
@@ -53,9 +61,10 @@ OPTIONS = dict(
     face=(True, bool), face_strength=(1.0, (0, 2)), jaw=(True, bool), eyes=(True, bool),
     glow=(True, bool), normal_strength=(1.0, (0, 2)), smooth_skin=(True, bool), portrait_zoom=(1.0, (0.5, 2.5)), portrait_turn=(20, (-90, 90)), portrait_height=(0, (-25, 25)))
 SHINE, KINDS = ("matte", "normal", "satin", "shiny", "wet"), ("tail", "ears", "hair", "whiskers", "wings", "still")
-DEFAULTS = dict(target="lucia", hidden=[], cut={}, detail={}, shine={}, glows={}, chains={}, options={k: v[0] for k, v in OPTIONS.items()})
+DEFAULTS = dict(target="lucia", hidden=[], cut={}, detail={}, shine={}, glows={}, chains={}, fur=fur_choice.DEFAULT, options={k: v[0] for k, v in OPTIONS.items()})
 with open(os.path.join(HERE, "VERSION"), encoding="utf8") as _f:
     VERSION = _f.read().strip()
+INSTANCE = instance_guard.build(HERE, VERSION)
 
 
 def glow_value(v):
@@ -147,6 +156,7 @@ class Library:
         for k, v in DEFAULTS.items():
             s.setdefault(k, json.loads(json.dumps(v)))
         s["options"] = {k: s["options"].get(k, v[0]) for k, v in OPTIONS.items()}
+        s["fur"] = fur_choice.from_old(s["fur"])
         if a["info"].get("format", 0) < INFO_FORMAT:
             known = "clear" in a["info"]
             v = Vrm(os.path.join(self.dir(aid), "source.vrm"))
@@ -159,10 +169,10 @@ class Library:
     def put(self, a):
         write_json(os.path.join(self.dir(a["id"]), "avatar.json"), a)
 
-    def vrm(self, aid):
+    def vrm(self, aid, source_hash=None):
         source = os.path.join(self.dir(aid), "source.vrm")
         st = os.stat(source)
-        key = (aid, profile_stamp(source), rig_mapping.stamp(source), st.st_size, st.st_mtime_ns)
+        key = (aid, profile_stamp(source), rig_mapping.stamp(source), st.st_size, st.st_mtime_ns, source_hash or tools221.digest(source))
         if self.open[0] != key:
             self.open = (key, Vrm(source))
         return self.open[1]
@@ -175,7 +185,9 @@ class Library:
             source = os.path.join(d, "source.vrm")
             profile = profile_stamp(source)
             st = os.stat(source)
-            key = {"format": PREVIEW_FORMAT, "expression_mapping": profile, "source_size": st.st_size, "source_mtime_ns": st.st_mtime_ns} if profile else PREVIEW_FORMAT
+            digest = tools221.digest(source)
+            key = {"format":PREVIEW_FORMAT, "source_sha256":digest, "expression_mapping":profile,
+                   "source_size":st.st_size, "source_mtime_ns":st.st_mtime_ns}
             mapping_stamp = rig_mapping.stamp(source)
             if mapping_stamp:
                 key = (dict(key) if isinstance(key,dict) else {"format":PREVIEW_FORMAT}) | {"rig_mapping":mapping_stamp}
@@ -186,7 +198,7 @@ class Library:
             try:
                 with tempfile.NamedTemporaryFile(dir=d, prefix=".preview-", suffix=".glb", delete=False) as f:
                     tmp = f.name
-                self.vrm(aid).write_copy(tmp, for_blender=False)
+                self.vrm(aid, digest).write_copy(tmp, for_blender=False)
                 os.replace(tmp, path)
                 write_json(stamp, key)
             except (OSError, VrmError) as e:
@@ -203,6 +215,8 @@ class Library:
         tex = {m: {k: os.path.join(d, "textures", f) for k, f in slots.items()} for m, slots in a.get("textures", {}).items() if slots}
         j = dict(vrm=os.path.join(d, "source.vrm"), target=target, skeleton=os.path.join(HERE, "engine", "skeletons", target + ".json"), name=a["name"],
                  options=s["options"], hidden=sorted(s["hidden"]), cut=s["cut"], detail=s["detail"], shine=s["shine"], glows=s["glows"], chains=s["chains"], textures=tex)
+        if s["fur"]["amount"] > 0:
+            j["fur"] = dict(s["fur"], coat=True)
         if a.get("swing_from"):
             j["swing_from"] = os.path.join(d, a["swing_from"])
         mark = {k: v for k, v in j.items() if k not in ("vrm", "skeleton", "name", "swing_from")} | dict(files=a.get("marks", {}), swing=bool(a.get("swing_from")), engine=ENGINE)
@@ -237,14 +251,27 @@ class Library:
     def full(self, aid):
         a, d = self.get(aid), self.dir(aid)
         a["builds"] = {}
+        source_hash = None
         for t in ("jason", "lucia"):
+            if os.path.isfile(os.path.join(d,"recovery221",t,"restore-in-progress.json")):
+                with lock: tools221.recover(d,t)
             r = read_json(os.path.join(d, "build", t, "report.json"))
             if r and r.get("ok"):
                 r["current"] = r.get("mark") == self.job(a, t)[1]
                 r["engine_old"] = r.get("engine", 1) != ENGINE or (not r["current"] and r.get("mark") in (self.job(a, t, legacy_face=True)[1], self.job(a, t, legacy_spread=True, legacy_aliases=True, legacy_crease=True)[1], self.job(a,t,legacy_crease=True)[1]))
+                if source_hash is None:
+                    sourcepath=os.path.join(d,"source.vrm")
+                    source_hash=tools221.digest(sourcepath) if os.path.isfile(sourcepath) else ""
+                r["source_status"]=tools221.source_state(r,source_hash,a.get("source_sha256")) if source_hash else "source-unavailable"
+                if r["source_status"]=="stale": r["current"]=False
                 r["pictures"] = [n for n in BUILD_PICTURES if os.path.isfile(os.path.join(d, "build", t, n))]
                 r["portrait_current"] = r.get("portrait") == {k: v for k, v in a["settings"]["options"].items() if k.startswith("portrait_")}
                 a["builds"][t] = r
+        sourcepath=os.path.join(d,"source.vrm")
+        try:
+            a["fur_source_sha256"]=source_hash or (tools221.digest(sourcepath) if os.path.isfile(sourcepath) else "")
+        except tools221.ToolError:
+            a["fur_source_sha256"]=""  # Doctor/recovery must still open when the source is unavailable.
         return a
 
     def list(self):
@@ -272,7 +299,7 @@ class Library:
         d = os.path.join(LIB, aid)
         os.makedirs(d)
         os.replace(tmp, os.path.join(d, "source.vrm"))
-        a = dict(id=aid, name=name, file=os.path.basename(filename), added=time.time(), info=info, settings=json.loads(json.dumps(DEFAULTS)), textures={}, marks={})
+        a = dict(id=aid, name=name, file=os.path.basename(filename), added=time.time(), info=info, source_sha256=tools221.digest(os.path.join(d,"source.vrm")), settings=json.loads(json.dumps(DEFAULTS)), textures={}, marks={})
         leave_out_clear(a)
         try:
             v.write_copy(os.path.join(d, "preview.glb"), for_blender=False)
@@ -284,6 +311,8 @@ class Library:
         except Exception as e:
             shutil.rmtree(d, ignore_errors=True)
             raise Bad(f"The preview couldn't be made ({type(e).__name__}: {e}).")
+        # An explicit local preset for newly imported avatars, not a game setting.
+        write_json(os.path.join(d,gameplay_presets.PROFILE),dict(schema=gameplay_presets.SCHEMA,roles={r:gameplay_presets.RECOMMENDED.copy() for r in ("jason","lucia")}))
         write_json(os.path.join(d, "avatar.json"), a)
         self.open = (None, None)
         return a
@@ -320,6 +349,11 @@ class Library:
                         c["soft"] = min(4.0, max(0.25, float(v["soft"])))
                     if c:
                         s["chains"][k] = c
+        if "fur" in new:
+            try:
+                s["fur"] = fur_choice.validated(fur_choice.from_old(new["fur"]), a["info"])
+            except fur_choice.FurError as e:
+                raise Bad(str(e)) from e
         for k, v in (new.get("options") or {}).items():
             v = allowed_value(k, v) if k in OPTIONS else None
             if v is not None:
@@ -427,7 +461,19 @@ class Converter:
             a, d = lib.get(aid), lib.dir(aid)
             if shutil.disk_usage(d).free < 1 << 30:
                 raise Bad("Less than 1 GB free on this drive. Make some room first.")
+            if os.path.isfile(os.path.join(d,"recovery221",target,"restore-in-progress.json")):
+                tools221.recover(d,target)
+            source_digest=tools221.digest(os.path.join(d,"source.vrm"))
+            if a.get("source_sha256") and source_digest!=a["source_sha256"]:
+                raise Bad("This library source changed outside Stand-In. Open Import Doctor & recovery and add it as a new source revision before converting.")
             job, mark = lib.job(a, target)
+            job["source_sha256"]=source_digest
+            if job.get("fur"):
+                g, f, gone = a["info"]["fur"], job["fur"], set(a["settings"]["hidden"])
+                if not any(f["parts"].get(i, 1 if on and f["mode"] == "auto" else 0) > 0 for i, (on, *_) in g.items() if i not in gone):
+                    raise Bad("Fur is on, but no part has any. Tick the parts that should get fur, or slide Fur to off.")
+                if job["fur"].get("coat") and not (lib.config.get("game") or install.find_game()):
+                    raise Bad("Fur is made with a few files of your own game. Set the game folder in Settings first.")
             final = os.path.join(d, "build", target)
             out = final + ".new"
             # Recover an interrupted Windows directory exchange before starting another job.
@@ -449,9 +495,9 @@ class Converter:
         tell()
 
     def _watch(self, aid, target, out, mark):
-        err, done, tail = None, False, []
+        err, done, tail, jf = None, False, [], os.path.join(out, "job.json")
         try:
-            for line in self.proc.stdout:
+            for line in self._lines(jf):
                 line = line.rstrip()
                 tail = (tail + [line])[-60:]
                 if line.startswith("@@STEP "):
@@ -464,6 +510,15 @@ class Converter:
                     done = True
             code = self.proc.wait()
             rep = read_json(os.path.join(out, "report.json"))
+            if not err and code == 0 and os.path.isfile(os.path.join(out, "coat_hairs.npz")):
+                facts = read_json(os.path.join(out, "coat", "coat.json"))
+                if not facts:
+                    err = "The fur coat wasn't finished. Details are in the log."
+                else:
+                    rep["fur"] = dict(rep.get("fur") or {}, hairs=facts["hairs"], coat=True)
+                    if os.path.isfile(os.path.join(out, "coat", "coat_e.tex")):
+                        os.replace(os.path.join(out, "coat", "coat_e.tex"), os.path.join(out, "model_coat_e.tex"))
+                    os.remove(os.path.join(out, "coat_hairs.npz"))
             if self.stopped:
                 err = "Stopped."
             elif not err and not (done and code == 0 and rep and rep.get("ok")):
@@ -473,7 +528,12 @@ class Converter:
                     f.write("\n".join(tail))
             else:
                 with open(os.path.join(out, "job.json"), encoding="utf8") as f:
-                    o = json.load(f)["options"]
+                    job = json.load(f)
+                    o = job["options"]
+                if job.get("source_sha256") != tools221.digest(os.path.join(lib.dir(aid),"source.vrm")):
+                    raise Bad("The source changed during conversion. The previous build has been kept.")
+                rep["source_sha256"]=job["source_sha256"]
+                rep["elapsed_s"]=round(max(0,time.time()-self.state["at"]),2)
                 rep.update(mark=mark, engine=ENGINE, built=time.time(), portrait={k: v for k, v in o.items() if k.startswith("portrait_")})
                 write_json(os.path.join(out, "report.json"), rep)
                 self.publish(out)
@@ -482,6 +542,15 @@ class Converter:
             err = f"The conversion couldn't be finished ({type(e).__name__}: {e})."
         self.state.update(on=False, done=not err, error=err, pct=100 if not err else self.state["pct"])
         tell()
+
+    def _lines(self, job_file):
+        """What the converter says, and after it what the fur coat's own steps say."""
+        yield from self.proc.stdout
+        out = os.path.dirname(job_file)
+        if self.proc.wait() or self.stopped or not os.path.isfile(os.path.join(out, "coat_hairs.npz")):
+            return
+        self.proc = runner.start_coat(job_file, install.find_game(lib.config.get("game")) or "", os.path.join(LIB, "game-files"))
+        yield from self.proc.stdout
 
     @staticmethod
     def publish(out):
@@ -508,6 +577,7 @@ class Converter:
     def stop(self):
         if self.state.get("on") and self.proc:
             self.stopped = True
+            subprocess.run(["taskkill", "/pid", str(self.proc.pid), "/t", "/f"], capture_output=True, creationflags=subprocess.CREATE_NO_WINDOW)  # with the steps it started
             self.proc.kill()
 
 
@@ -515,6 +585,21 @@ class Converter:
 def installer():
     g = install.find_game(lib.config.get("game"))
     return install.Installer(g, os.path.join(LIB, "installs.json")) if g else None
+
+
+def fur_pack(needed=True):
+    """Where the fur coat goes, or None when it isn't needed and there is no launcher."""
+    f = furpack.find_launcher(lib.config.get("launcher"))
+    if not f:
+        if needed:
+            raise Bad("The fur goes into your launcher's folder, and VODKA wasn't found. Start the game from its launcher once, or set the launcher's folder in Settings.")
+        return None
+
+    def guard():
+        why = installer().blocked()
+        if why:
+            raise Bad(why)
+    return furpack.FurPack(f, LIB, guard)
 
 
 def avatar_mod():
@@ -528,6 +613,13 @@ def avatar_mod():
     return mod.Mod(HERE, LIB, guard, os.environ.get("STANDIN_MODS"))
 
 
+WORD_COAT = mod.WORDS["coat"]
+
+
+def test_copy():
+    return os.environ.get("STANDIN_TEST_MODE")=="1" or os.path.isfile(os.path.join(os.path.dirname(HERE),"LOCAL-TEST.json"))
+
+
 class Updater:
     """One press on Update: the newer release and its mod, then a restart of this program."""
 
@@ -535,17 +627,33 @@ class Updater:
         self.state = dict(on=False, pct=0, text="", error=None)
         self.restart = None  # the Swap to go back to if the new version doesn't answer
 
-    def how(self, u):
-        """What a press on Update can do here: "app", "mod" (the newer mod lies next to this program), or None."""
+    def plan(self,u):
+        if test_copy():
+            return None,"This is an isolated test copy. Public updates are available from the normal Stand-In installation."
+        m=avatar_mod();have=m.installed();ship=m.shipped();have_sha=have["sha"] if have else None
+        cached=lib.config.get("updates") or {};cached=cached if isinstance(cached,dict) else {}
+        known=bool(have_sha and ((ship and ship["sha"]==have_sha) or any(r.get("mod")==have_sha for r in cached.get("releases",[]) if isinstance(r,dict))))
+        if feel_runtime_settings.accepted(have) or (have_sha and not known and have_sha!=(u.get("app") or u.get("mod") or {}).get("mod")):
+            return None,"A custom or experimental avatar mod is installed. Restore a verified published runtime before updating both."
         if u.get("app"):
-            return "app" if selfupdate.root(HERE) and selfupdate.possible(u["app"]) else None
+            if not selfupdate.root(HERE):return None,"Automatic updating needs an unpacked Stand-In release folder."
+            if not selfupdate.possible(u["app"]):return None,"This release is missing a verifiable ZIP checksum, size or official asset link."
+            return "app",None
         if u.get("mod"):
-            s = avatar_mod().shipped()
-            return "mod" if s and s["sha"] == u["mod"]["mod"] else None
-        return None
+            return ("mod",None) if ship and ship["sha"]==u["mod"]["mod"] else (None,"No verified matching avatar mod is bundled with this copy.")
+        return None,"Stand-In is up to date."
+
+    def how(self,u):
+        return self.plan(u)[0]
+
+    def info(self,u):
+        how,reason=self.plan(u)
+        m=avatar_mod().installed();release=u.get("app") or u.get("mod") or {}
+        return {"how":how,"howReason":reason,"willUpdateMod":bool(how and m and (release.get("mod") is None or m["sha"]!=release.get("mod")))}
 
     def start(self):
         with lock:
+            if test_copy():raise Bad("Public self-update is disabled in this isolated test copy.")
             if self.state["on"]:
                 raise Bad("The update is already running.")
             if conv.state.get("on"):
@@ -563,34 +671,44 @@ class Updater:
             u = updates.Updates(lib.config, lib.save_config).look(VERSION, m.status(), True)
             if u["error"]:
                 raise Bad(u["error"])
-            how = self.how(u)
-            if not how:
-                raise Bad("There is nothing newer." if not u["app"] and not u["mod"] else "This copy can't update itself. Download the new version from the releases page.")
-            if u["mod"]:
-                m.guard()  # the game must be closed, better said before the download
-            if how == "mod":
-                with lock:
-                    m.update()
-                self.state.update(on=False, pct=100, text="The avatar mod was updated.")
+            how,why = self.plan(u)
+            if not how:raise Bad(why)
+            oldmod=m.installed()
+            if oldmod or how=="mod":m.guard()
+            if how=="mod":
+                checkpoint=selfupdate.NativeCheckpoint(m,os.path.join(LIB,"updates","native-"+secrets.token_hex(8)),m.shipped()["sha"])
+                try:
+                    with lock:m.update()
+                except Exception:
+                    checkpoint.back();raise
+                self.state.update(on=False,pct=100,text="The avatar mod was updated.")
                 return
-            new = selfupdate.prepare(u["app"], work, self.tell)
-            self.tell(80, "Putting it in")
-            note, v = f"Stand-In was updated to {u['app']['version']}.", u["app"]["version"]
+            new = selfupdate.prepare(u["app"],work,self.tell)
+            manifest=read_json(os.path.join(new,selfupdate.MOD,"mod.json"),{})
+            desired=manifest["files"]["viper_model_replacement.dll"].lower()
+            note,v=f"Stand-In was updated to {u['app']['version']}.",u["app"]["version"]
+            self.tell(80,"Putting it in")
             with lock:
-                if conv.state.get("on"):
-                    raise Bad("Wait for the conversion to finish first.")
-                if u["mod"]:
-                    m.guard()
-                s = selfupdate.Swap(new, selfupdate.root(HERE), os.path.join(LIB, "updates", "before"))
-                s.go()
-                if u["mod"]:
-                    try:
+                if conv.state.get("on"):raise Bad("Wait for the conversion to finish first.")
+                check=m.installed()
+                if check!=oldmod:raise Bad("The installed avatar mod changed during download. Nothing was updated.")
+                if oldmod:m.guard()
+                native=None
+                if oldmod and oldmod["sha"]!=desired:
+                    native=selfupdate.NativeCheckpoint(m,os.path.join(LIB,"updates","native-"+secrets.token_hex(8)),desired)
+                appSwap=selfupdate.Swap(new,selfupdate.root(HERE),os.path.join(LIB,"updates","before"))
+                combined=selfupdate.CombinedSwap(appSwap,native)
+                appSwap.go()
+                try:
+                    if native:
                         avatar_mod().update()
-                        note = f"Stand-In and the avatar mod were updated to {v}."
-                    except (Bad, install.InstallError, OSError) as e:
-                        note += f" The avatar mod wasn't: {e} Then press Update in Settings."
-                self.tell(95, "Restarting")
-                self.restart = (s, v, note)
+                        installed=avatar_mod().installed()
+                        if not installed or installed["sha"]!=desired:raise Bad("The matching mod was not installed.")
+                        note=f"Stand-In and the matching avatar mod were updated to {v}."
+                except Exception:
+                    combined.back();raise
+                self.tell(95,"Restarting")
+                self.restart=(combined,v,note)
         except (Bad, install.InstallError) as e:
             self.state.update(on=False, error=str(e))
         except Exception as e:  # noqa: BLE001
@@ -717,10 +835,21 @@ class Handler(BaseHTTPRequestHandler):
                 m = re.search(rb'<script type="importmap">(.*?)</script>', html, re.S)
                 mark = base64.b64encode(hashlib.sha256(m.group(1).replace(b"\r\n", b"\n")).digest()).decode()
                 return self.reply(200, html, TYPES[".html"], [("Content-Security-Policy", csp % mark)])
+            m = re.fullmatch(r"/api/captured/model/(jason|lucia)",path)
+            if m:
+                selected = q.get("avatar", [None])
+                if len(selected) != 1: raise Bad("Choose one model.")
+                with lock:
+                    data, label, digest = game_pose.model(m.group(1), selected[0], lib, installer)
+                return self.reply(200, data, TYPES[".glb"], [("X-StandIn-Model", urllib.parse.quote(label,safe="")),("X-StandIn-SHA256",digest)])
             if path == "/api/events":
                 return self.events()
             if path == "/api/updates/state":
                 return self.reply(200, updater.state)
+            if path == "/api/library-copy":
+                with lock:return self.reply(200,library_copy.plan(LIB,os.environ.get("STANDIN_COPY_SOURCE")))
+            if path == "/api/instance":
+                return self.reply(200, INSTANCE | dict(pid=os.getpid()))
             if path == "/api/state":
                 return self.reply(200, state())
             m = re.fullmatch(r"/api/avatar/([a-z0-9_]+)/gameplay", path)
@@ -735,6 +864,31 @@ class Handler(BaseHTTPRequestHandler):
                     return self.reply(200,rig_mapping.report(lib.vrm(m.group(1))))
             if path == "/api/game-expressions":
                 return self.reply(200, expression_settings.snapshot(installer(), avatar_mod().installed()))
+            m = re.fullmatch(r"/api/avatar/([a-z0-9_]+)/recovery",path)
+            if m:
+                role=(q.get("target") or [""])[0]
+                with lock:
+                    record=lib.full(m.group(1));folder=lib.dir(m.group(1))
+                    sourcepath=os.path.join(folder,"source.vrm")
+                    current=tools221.digest(sourcepath) if os.path.isfile(sourcepath) else None
+                    build=record["builds"].get(role,{})
+                    report=tools221.doctor(record["info"],role,record["settings"],build)
+                    report["source_status"]=("changed-outside-app" if record.get("source_sha256") not in (None,current) else
+                        ("verified" if record.get("source_sha256") else "legacy-unverified"))
+                    report["build_status"]=build.get("source_status","no-build")
+                    if current is None:
+                        report["source_status"]="source-unavailable"
+                        report["findings"].insert(0,"Source file is missing. Counts are from the original import; build recovery does not change the source.")
+                    if report["source_status"]=="changed-outside-app":
+                        report["findings"].insert(0,"Source bytes changed outside Stand-In. These counts describe the recorded import. Add a new source revision to re-inspect safely.")
+                    return self.reply(200,{"doctor":report,"has_build":bool(build),"saved":tools221.entries(folder,role)})
+            m=re.fullmatch(r"/api/avatar/([a-z0-9_]+)/feelcalibration",path)
+            if m:
+                with lock:return self.reply(200,feel_calibration.state(lib.dir(m.group(1))))
+            if path == "/api/native-feel":
+                with lock:
+                    i,m=installer(),avatar_mod()
+                    return self.reply(200,feel_runtime_settings.snapshot(i,m.installed())|{"experiment":feel_runtime_settings.experiment_status(i,m,os.path.join(os.path.dirname(HERE),"Experimental native"))})
             if path == "/api/diagnostics":
                 try:
                     m = avatar_mod().status()
@@ -761,7 +915,7 @@ class Handler(BaseHTTPRequestHandler):
                     if os.path.isfile(p):
                         return self.send_file(p)
             self.reply(404, dict(error="Not found."))
-        except (Bad, VrmError, install.InstallError, rig_mapping.MappingError) as e:
+        except (Bad, VrmError, install.InstallError, rig_mapping.MappingError, game_pose.PoseError, tools221.ToolError) as e:
             self.reply(400, dict(error=str(e)))
         except (BrokenPipeError, ConnectionError):
             self.close_connection = True
@@ -774,7 +928,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.reply(403, dict(error="Not allowed."))
         try:
             self.reply(200, self.post(u.path, {k: v[0] for k, v in q.items()}))
-        except (Bad, VrmError, install.InstallError, rig_mapping.MappingError) as e:
+        except (Bad, VrmError, install.InstallError, rig_mapping.MappingError, game_pose.PoseError, tools221.ToolError) as e:
             self.reply(400, dict(error=str(e)))
         except (BrokenPipeError, ConnectionError):
             self.close_connection = True
@@ -784,6 +938,15 @@ class Handler(BaseHTTPRequestHandler):
             self.reply(500, dict(error=f"Something went wrong: {type(e).__name__}: {e}"))
 
     def post(self, path, q):
+        if path == "/api/import-check":
+            tmp=self.body_file(2<<30)
+            try:
+                info=Vrm(tmp).summary()
+                return tools221.doctor(info,q.get("target","lucia"),DEFAULTS)
+            except VrmError:
+                raise Bad("This file could not be imported as a supported VRM. Re-export as a self-contained humanoid VRM and retry.")
+            finally:
+                if os.path.isfile(tmp): os.remove(tmp)
         if path == "/api/import":
             tmp = self.body_file(2 << 30)
             try:
@@ -797,6 +960,31 @@ class Handler(BaseHTTPRequestHandler):
         m = re.fullmatch(r"/api/avatar/([a-z0-9_]+)/(\w+)", path)
         if m:
             aid, what = m.groups()
+            if what == "revision":
+                tmp=self.body_file(2<<30)
+                try:
+                    with lock:
+                        if conv.state.get("on") or updater.state.get("on"): raise Bad("Wait until conversion or updating finishes.")
+                        previous=lib.get(aid);source=os.path.join(lib.dir(aid),"source.vrm")
+                        original=tools221.digest(source);incoming=tools221.digest(tmp)
+                        if original==incoming and previous.get("source_sha256") in (None,original):
+                            return {"id":aid,"changed":False}
+                        # New sibling record is deliberately used rather than replacing a source or reusing topology-bound edits.
+                        _,raw,_,_,_=gameplay_presets._local(lib.dir(aid),aid,previous["settings"]["target"])
+                        fresh=lib.add(tmp,q.get("name","Revised avatar.vrm"))
+                        fresh["settings"]["target"]=previous["settings"]["target"]
+                        fresh["settings"]["options"]=previous["settings"]["options"].copy()
+                        fresh["source_parent"]=aid
+                        # Revision of an existing record preserves its role-level profile,
+                        # including legacy inheritance; never replace with new-import defaults.
+                        newfile=os.path.join(lib.dir(fresh["id"]),gameplay_presets.PROFILE)
+                        if raw:
+                            tools221.atomic_json(newfile,json.loads(raw))
+                        elif os.path.isfile(newfile):os.unlink(newfile)
+                        lib.put(fresh);tell()
+                        return {"id":fresh["id"],"changed":True}
+                finally:
+                    if os.path.isfile(tmp): os.remove(tmp)
             if what in ("texture", "swing", "thumb"):
                 tmp = self.body_file((1 << 30) if what == "swing" else (256 << 20)) if int(self.headers.get("Content-Length") or 0) else None
                 try:
@@ -812,6 +1000,19 @@ class Handler(BaseHTTPRequestHandler):
                     if tmp and os.path.exists(tmp):
                         os.remove(tmp)
             d = self.body_json()
+            if what == "feelcalibration":
+                with lock:
+                    if not isinstance(d.get("source"),str):raise Bad("A source identity must be provided.")
+                    return feel_calibration.state(lib.dir(aid),d["source"],d.get("views"))
+            if what == "recovery":
+                with lock:
+                    if conv.state.get("on") or updater.state.get("on"): raise Bad("Wait until conversion or updating finishes.")
+                    folder=lib.dir(aid);role=d.get("target")
+                    tools221.recover(folder,role)
+                    if d.get("action")=="pin":return {"id":tools221.checkpoint(folder,role)}
+                    if d.get("action")=="restore":
+                        result=tools221.restore(folder,role,d.get("id"));tell();return result
+                    raise Bad("Unknown build recovery action.")
             if what == "gameplay":
                 with lock:
                     if d.get("action") in ("apply","revert") and (updater.state["on"] or conv.state.get("on")):
@@ -832,7 +1033,17 @@ class Handler(BaseHTTPRequestHandler):
                     return lib.settings(aid, d)
             if what == "piece":
                 with lock:
-                    return dict(triangles=lib.vrm(aid).piece_at(str(d.get("part")), int(d.get("triangle", -1))))
+                    source=tools221.digest(os.path.join(lib.dir(aid),"source.vrm"))
+                    if d.get("source_sha256") is not None and d["source_sha256"]!=source:
+                        raise Bad("The source changed since this preview. Reopen the avatar or use Import Doctor before selecting pieces.")
+                    v=lib.vrm(aid,source)
+                    pid=d.get("part");triangle=d.get("triangle")
+                    part=next((p for p in v.parts if p["id"]==pid),None)
+                    if part is None or type(triangle) is not int or triangle<0 or triangle>=part["tris"]:
+                        return dict(triangles=[])
+                    if v.js["meshes"][part["mesh"]]["primitives"][part["prim"]].get("mode",4)!=4:
+                        return dict(triangles=[],reason="This primitive is not a triangle list. Hide the whole part using Parts.")
+                    return dict(triangles=v.piece_at(pid,triangle))
             if what == "convert":
                 conv.start(aid, d.get("target"))
                 return state()
@@ -849,6 +1060,11 @@ class Handler(BaseHTTPRequestHandler):
                     lib.remove(aid)
                 return state()
         d = self.body_json()
+        if path == "/api/library-copy":
+            with lock:
+                if conv.state.get("on") or updater.state.get("on"):raise Bad("Wait until conversion or updating completes.")
+                result=library_copy.copy_avatars(LIB,os.environ.get("STANDIN_COPY_SOURCE"),d)
+                lib.open=(None,None);tell();return result
         if path == "/api/stop":
             conv.stop()
             return dict(ok=True)
@@ -857,15 +1073,24 @@ class Handler(BaseHTTPRequestHandler):
                 i = installer()
                 if not i or d.get("target") not in install.KEY:
                     raise Bad("The game folder wasn't found.")
+                now = i.status()
+                value = now[d["target"]]["value"]
+                pack = fur_pack(False)
+                fur = bool(pack and pack.undo(value, d["target"], check=True))
                 r = i.undo(d["target"])
+                if fur:
+                    pack.undo(value, d["target"])
             return dict(result=r, **state())
         if path == "/api/updates":  # without the lock: a slow network must not hold up the rest
+            if test_copy():
+                return {"app":None,"mod":None,"how":None,"error":None,"howReason":"Public updates are disabled in this isolated test copy.","testCopy":True}
+
             try:
                 m = avatar_mod().status()
             except OSError:
                 m = {}
             u = updates.Updates(lib.config, lib.save_config).look(VERSION, m, d.get("now") is True)
-            return u | dict(how=updater.how(u))
+            return u | updater.info(u)
         if path == "/api/updates/install":
             updater.start()
             return updater.state
@@ -876,6 +1101,14 @@ class Handler(BaseHTTPRequestHandler):
                 m = avatar_mod()
                 r = m.update() if path.endswith("update") else m.undo()
             return dict(result=r, **state())
+        if path == "/api/native-feel/mod":
+            with lock:
+                if updater.state["on"] or conv.state.get("on"):raise Bad("Wait for conversion or update.")
+                return feel_runtime_settings.change_experiment(installer(),avatar_mod(),os.path.join(os.path.dirname(HERE),"Experimental native"),d)
+        if path == "/api/native-feel":
+            with lock:
+                if updater.state["on"] or conv.state.get("on"):raise Bad("Wait for conversion or update.")
+                return feel_runtime_settings.save(installer(),avatar_mod().installed(),d)
         if path == "/api/game-expressions":
             with lock:
                 if updater.state["on"] or conv.state.get("on"):
@@ -892,6 +1125,11 @@ class Handler(BaseHTTPRequestHandler):
                 if os.path.basename(b).lower() != "blender.exe" or not os.path.isfile(b):
                     raise Bad("Pick the file blender.exe.")
                 lib.config["blender"] = os.path.normpath(b)
+            if d.get("launcher"):
+                b = d["launcher"].strip().strip('"')
+                if not furpack.is_launcher(b):
+                    raise Bad("That isn't a launcher's folder. Pick the one with vodka.exe in it.")
+                lib.config["launcher"] = os.path.normpath(b)
             if isinstance(d.get("advanced"), bool):
                 lib.config["advanced"] = d["advanced"]
             if isinstance(d.get("check_updates"), bool):
@@ -912,6 +1150,8 @@ class Handler(BaseHTTPRequestHandler):
             b = a["builds"].get(target)
             if not b:
                 raise Bad("Convert this avatar first.")
+            if b.get("source_status")=="stale":
+                raise Bad("This build is from different source bytes. Convert the current source or choose the original library revision.")
             i = installer()
             if not i:
                 raise Bad("The game folder wasn't found. Set it in Settings.")
@@ -922,8 +1162,20 @@ class Handler(BaseHTTPRequestHandler):
             why, less = avatar_mod().fits(build, b.get("level", "light"))
             if why:
                 raise Bad(why)
+            coat = os.path.join(build, "coat")
+            has = os.path.isdir(coat) and WORD_COAT not in less
+            pack = fur_pack(has)
             r = i.install(build, target, a["name"], aid, str(b.get("built", "")))
-        return dict(result=r | dict(left_out=less), **state())
+            added = False
+            try:
+                if has:
+                    added = pack.install(coat, i.game, r["value"], target)
+                elif pack:
+                    pack.take_off(r["value"], target)
+            except BaseException:
+                i.undo(target)   # never the avatar without its fur, or another avatar's fur on it
+                raise
+        return dict(result=r | dict(left_out=less, added_vise=bool(added)), **state())
 
     def events(self):
         """One open line per window: tells it when something changed, and tells this program the window is still there."""
@@ -958,7 +1210,7 @@ def state():
         m = avatar_mod().status()
     except OSError:
         m = dict(found=False, version=None, can=[], new=None, undo=False)
-    return dict(avatars=lib.list(), job=conv.state, game=game_status(), mod=m, blender=runner.find_blender(lib.config.get("blender")), version=VERSION, note=NOTE, library=LIB, advanced=bool(lib.config.get("advanced")), check_updates=lib.config.get("check_updates", True) is not False,
+    return dict(avatars=lib.list(), job=conv.state, game=game_status(), mod=m, blender=runner.find_blender(lib.config.get("blender")), launcher=furpack.find_launcher(lib.config.get("launcher")), version=VERSION, build_id=INSTANCE["build_id"], build_label=INSTANCE["label"], note=NOTE, library=LIB, advanced=bool(lib.config.get("advanced")), check_updates=lib.config.get("check_updates", True) is not False,
                 defaults=DEFAULTS["options"], ranges={k: v[1] for k, v in OPTIONS.items() if isinstance(v[1], tuple) and not isinstance(v[1][0], str)})
 
 
@@ -971,20 +1223,14 @@ def open_window(url):
     webbrowser.open(url)
 
 
-def already_open():
-    """Another start of this program with the same library: just show its window again."""
-    import urllib.request
-    s = read_json(os.path.join(LIB, "running.json"))
-    if not s:
-        return False
-    try:
-        with urllib.request.urlopen(urllib.request.Request(f"http://127.0.0.1:{int(s['port'])}/api/state", headers={"X-Token": s["token"]}), timeout=4) as r:
-            r.read()
-    except Exception:
-        return False
-    open_window(f"http://127.0.0.1:{int(s['port'])}/?t={s['token']}")
-    return True
-
+def launch_notice(text):
+    print(text,flush=True)
+    if "--no-window" not in sys.argv:
+        try:
+            import ctypes
+            ctypes.windll.user32.MessageBoxW(None,text,"Stand-In",0x50030)
+        except OSError:
+            pass
 
 def answers(port, version, wait):
     """Whether a program with this start's secret and that version answers."""
@@ -1012,14 +1258,13 @@ def start_again(port, swap, version, note):
     p.wait()
     try:
         swap.back()
-        both = "avatar mod were" in note
-        note = "The new version didn't start, so the old one was put back." + (" The avatar mod stays the newer one, it works with both." if both else "")
+        note = "The new version did not start, so the previous app and mod were restored."
     except (install.InstallError, OSError) as e:
         note = str(e)
     go(note)
 
 
-def main():
+def serve():
     global last_seen
     for n in os.listdir(LIB):  # half-finished uploads of an earlier start
         if re.fullmatch(r"upload_[0-9a-f]{12}\.tmp", n):
@@ -1028,7 +1273,7 @@ def main():
     srv.daemon_threads = True
     port = srv.server_address[1]
     run = os.path.join(LIB, "running.json")
-    write_json(run, dict(port=port, token=TOKEN, pid=os.getpid()))
+    write_json(run, dict(port=port, token=TOKEN, pid=os.getpid(), build_id=INSTANCE["build_id"], build_label=INSTANCE["label"]))
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     if "--no-window" not in sys.argv:
         open_window(f"http://127.0.0.1:{port}/?t={TOKEN}")
@@ -1041,13 +1286,35 @@ def main():
     srv.server_close()
     if (read_json(run) or {}).get("pid") == os.getpid():
         os.remove(run)
-    if updater.restart:
-        start_again(port, *updater.restart)
+    return (port, *updater.restart) if updater.restart else None
+
+
+def main():
+    lease=instance_guard.LibraryLease(LIB)
+    restart=None
+    try:
+        owns=lease.acquire()
+        r=instance_guard.read_record(os.path.join(LIB,"running.json"))
+        choice=instance_guard.decision(r,INSTANCE,owns)
+        if choice=="reuse":
+            if "--no-window" not in sys.argv:
+                open_window(f"http://127.0.0.1:{r['port']}/?t={r['token']}")
+            else:print("Stand-In is already running: "+INSTANCE["label"],flush=True)
+            return
+        if choice!="start":
+            launch_notice(instance_guard.message(choice,INSTANCE["label"]))
+            return
+        restart=serve()
+    finally:
+        lease.close()
+    # The already-verified paired updater restarts only AFTER the old writer
+    # released its lease and removed its own running record.
+    if restart:
+        start_again(*restart)
 
 
 lib, conv, updater = Library(), Converter(), Updater()
 if __name__ == "__main__" and "--check" in sys.argv:  # an update asks a new version whether it runs here
     print(VERSION if os.path.isfile(os.path.join(UI, "app.js")) else "no window")
 elif __name__ == "__main__":
-    if "--stay" in sys.argv or not already_open():
-        main()
+    main()

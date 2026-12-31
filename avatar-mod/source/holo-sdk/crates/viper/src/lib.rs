@@ -67,6 +67,8 @@ pub mod items;
 pub mod language;
 pub mod menu;
 pub mod native_mesh;
+/// The fur coat of the player's avatar: switches it with the avatar and tells it how the skin moves.
+pub mod fur_coat;
 pub mod native_vehicle;
 pub mod outfit_drawables;
 pub mod ped_state;

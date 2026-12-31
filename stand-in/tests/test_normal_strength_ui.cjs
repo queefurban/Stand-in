@@ -33,7 +33,7 @@ function fixture() {
 test('Quick slider previews and persists 0/50/100/200%; no duplicate under Advanced', async()=>{
   const {run,el,calls}=fixture();
   for (const v of [0,0.5,1,2]) {
-    const row=el('#quick').find(e=>e.dataset.k==='normal_strength');
+    const row=el('#surfaceControls').find(e=>e.dataset.k==='normal_strength');
     assert.ok(row.find(e=>e.textContent==='Normal map strength'));
     const slider=row.find(e=>e.type==='range'); assert.equal(+slider.min,0); assert.equal(+slider.max,2);
     slider.value=v; slider.oninput(); assert.equal(slider.attrs['aria-valuetext'],(v*100)+'%');
@@ -43,13 +43,13 @@ test('Quick slider previews and persists 0/50/100/200%; no duplicate under Advan
   }
 });
 test('a delayed edit retains its avatar; stale responses cannot overwrite the newly opened one', async()=>{
-  const {run,el,calls}=fixture(), range=el('#quick').find(e=>e.dataset.k==='normal_strength').find(e=>e.type==='range');
+  const {run,el,calls}=fixture(), range=el('#surfaceControls').find(e=>e.dataset.k==='normal_strength').find(e=>e.type==='range');
   range.value=0.5; range.oninput(); run("A=records.avatar_b; flushEdits()"); await run('saving');
   assert.equal(calls.length,1); assert.equal(calls[0].id,'avatar_a'); assert.equal(calls[0].value.options.normal_strength,0.5);
   assert.equal(run('A.id'),'avatar_b'); assert.equal(run('A.settings.options.normal_strength'),1);
 });
 test('no-map hint names the actual control and replacement maps enable the source preview hint',()=>{
-  const {run,el}=fixture(); const help=()=>el('#quick').find(e=>e.dataset.k==='normal_strength').find(e=>e.className==='small').textContent;
+  const {run,el}=fixture(); const help=()=>el('#surfaceControls').find(e=>e.dataset.k==='normal_strength').find(e=>e.className==='small').textContent;
   run("A.info.found.normals=false; drawOpts()"); assert.match(help(),/Advanced settings.*Pictures/);
   run("A.textures={1:{normal:'test.png'}}; drawOpts()"); assert.match(help(),/Preview in Original/);
 });
@@ -74,7 +74,7 @@ test('Undo during an in-flight debounced slider save wins in the serial save que
       const answer=structuredClone(A);answer.settings.options.normal_strength=serverStrength;
       if(first){first=false;return new Promise(r=>resolveFirst=()=>r(answer));}return answer;
     };`);
-  const r=el('#quick').find(e=>e.dataset.k==='normal_strength').find(e=>e.type==='range');
+  const r=el('#surfaceControls').find(e=>e.dataset.k==='normal_strength').find(e=>e.type==='range');
   r.value=.35;r.oninput();r.onchange();
   await new Promise(r=>setImmediate(r));
   assert.equal(calls.length,1);assert.equal(calls[0].v.options.normal_strength,.35);

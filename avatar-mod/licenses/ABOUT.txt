@@ -1,4 +1,4 @@
-The avatar mod, version 2.2.0
+The avatar mod, version 2.4.0
 
 viper_model_replacement.dll is a modified Model Replacement for VIper.
 
@@ -10,3 +10,17 @@ The file contains parts of all of them and is passed on under GPL-3.0-or-later, 
 You may use, change and pass it on under that license. source.zip next to this folder is the source of exactly this file, BUILD.md in it says how to build it.
 
 Not made by, or connected to, Rockstar Games, Take-Two, VODKA or the VIper team. If something is wrong with it, please don't report it to them.
+
+
+THE FUR
+
+"Stand-In\engine\coat" has the plugin that draws the fur and the small programs that make a coat out of your own game's files. No file of the game is in this download.
+
+  modmee_core.dll, modmee.asi    a changed Modmee Character Editor 0.43.8, GPL-3.0-or-later, built on Z-ROX by KLVS and Z-ROX. Changed in December 2026: it draws the coat of a Stand-In avatar and moves it with the body.
+  coat-writer.exe, coat-picture.exe, NativeGeometryRepack.exe    made from Modmee's model code, GPL-3.0-or-later
+  openrage-aggregate-readback.exe    uses OpenRage, https://github.com/ragetools/openrage, MIT
+  vicerpf.exe    https://github.com/0x000NULL/vicerpf, MIT
+  VISE 1.2.1    https://github.com/letilav0/VISE, MIT, by letilav0. Unchanged: xinput1_4.dll, vise_core.dll, ViceHook.dll and its two profiles
+
+fur-source.zip is the source of the first two lines and of the reader, BUILD.md in it says how to build them. All licenses and credits: "Stand-In\licenses".
+Please don't report problems with the fur to Modmee, VISE, OpenRage or ViceRPF.

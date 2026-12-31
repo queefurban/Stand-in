@@ -3,6 +3,12 @@ param([switch]$NoWindow)
 $here = Split-Path -Parent $MyInvocation.MyCommand.Path
 # Avatars and settings live outside the program's folder, so a new version can simply replace it. A library that already
 # lies next to the program (first version of Stand-In) keeps being used.
+$marker = Join-Path (Split-Path -Parent $here) 'LOCAL-TEST.json'
+if (Test-Path -LiteralPath $marker) {
+    $env:STANDIN_TEST_MODE='1'
+    if (-not $env:STANDIN_COPY_SOURCE) { $env:STANDIN_COPY_SOURCE = Join-Path $env:USERPROFILE 'Stand-In library' }
+    if (-not $env:STANDIN_LIBRARY) { $env:STANDIN_LIBRARY = Join-Path $env:LOCALAPPDATA 'Stand-In Test Libraries\2.3.0' }
+}
 $library = $env:STANDIN_LIBRARY
 if (-not $library) {
     $library = Join-Path $here 'library'
@@ -52,6 +58,7 @@ if (-not $python) {
 }
 
 New-Item -ItemType Directory -Force -Path $library | Out-Null
+if ($env:STANDIN_TEST_MODE -eq '1' -and -not (Test-Path -LiteralPath (Join-Path $library 'config.json'))) { [IO.File]::WriteAllText((Join-Path $library 'config.json'), '{"check_updates":false}') }
 $env:STANDIN_LIBRARY = $library
 $arguments = @('-I', ('"' + (Join-Path $here 'server.py') + '"'))
 if ($NoWindow) { $arguments += '--no-window' }

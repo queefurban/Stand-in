@@ -8,30 +8,51 @@
 <script src="/ui/theme.js"></script>
 <link rel="stylesheet" href="/ui/style.css">
 <link rel="stylesheet" href="/ui/studio.css">
+<link rel="stylesheet" href="/ui/tools221.css">
+<link rel="stylesheet" href="/ui/feel.css">
+<link rel="stylesheet" href="/ui/guided.css">
 <script type="importmap">{"imports":{"three":"/ui/vendor/three.module.min.js"}}</script>
 </head>
 <body>
 <header class="studio-bar">
   <div class="brand">
-    <svg class="brand-bat" aria-hidden="true" width="30" height="30" viewBox="0 0 96 96"><path fill="#77eadf" d="M19 63C13 61 7 52 7 47C6 40 14 23 19 16Q23 10 26 15C34 24 38 35 40 43L46 39L45 36L51 39L51 36L55 39C59 26 71 12 80 2Q84-2 85 7C89 23 91 42 82 52L76 60L77 67L83 73L79 73L82 77L78 76L79 81L74 80L73 84L69 82Q60 93 49 88L47 93L39 92L40 88L34 90L35 85L29 87L30 82L24 83L26 78L20 78L23 74L16 73L20 68L14 67Z"/><path fill="#77eadf" d="M55 42C58 29 70 13 80 3C76 13 71 31 69 49Z M21 15C28 17 36 34 41 47L31 50C29 36 26 24 21 15Z"/><path fill="#287d7b" d="M21 17C16 22 9 39 10 47Q10 54 21 61L31 51C29 38 26 24 21 17Z M82 5C85 15 88 34 84 44Q82 51 75 58L69 51C72 31 77 15 82 5Z"/><path fill="#287d7b" d="M82 8C86 24 88 42 78 53C84 42 83 23 82 8Z M20 20C15 32 11 43 12 48L18 55C14 43 17 32 20 20Z"/><path fill="#77eadf" d="M19 63L15 58L25 61L21 56L31 60L38 55Q44 42 55 42Q72 47 76 59L77 67L82 74L78 73L80 77L75 76L76 81L71 79Q60 92 50 87Q42 85 30 79L25 81L28 76L21 76L25 72L18 71L22 68L16 66Z"/><path fill="#77eadf" d="M25 72L36 66L47 66L41 72L32 75L27 77L29 74Z M45 80Q58 90 71 80Q65 90 51 86Z"/><path fill="#287d7b" d="M50 42Q62 44 64 56L59 52Q55 46 50 42Z M54 65Q37 56 39 75Q44 65 54 65Z"/><path fill="#287d7b" d="M38 53Q48 49 59 56L61 59Q48 55 39 55Z M71 57Q75 53 77 54L76 57L73 60Z"/><path fill="#77eadf" d="M40 59Q51 57 59 64Q49 69 40 59Z M73 62Q75 58 77 59Q77 65 73 68Z"/><path fill="#287d7b" d="M45 59Q50 58 53 61Q52 67 48 65Q44 64 45 59Z"/><path fill="#287d7b" d="M47 59L50 60L50 63L48 64Z M73 62L75 60L75 64L73 66Z"/><path fill="#287d7b" d="M60 70Q64 60 66 61Q70 60 75 70Q77 78 68 77Q59 76 60 70Z"/><path fill="#77eadf" d="M64 70Q67 65 67 70Q67 73 65 73Q63 73 64 70Z M71 68Q72 66 74 71Q74 74 72 73Q70 72 71 68Z"/><path fill="#287d7b" d="M47 73Q53 79 62 79Q69 78 73 80L73 82Q68 80 61 81Q51 80 47 73Z"/><path fill="#77eadf" d="M56 79L60 80L58 82Z"/></svg><span>Stand-In</span>
+    <svg class="brand-bat" aria-hidden="true" width="30" height="30" viewBox="0 0 96 96"><path fill="#77eadf" d="M19 63C13 61 7 52 7 47C6 40 14 23 19 16Q23 10 26 15C34 24 38 35 40 43L46 39L45 36L51 39L51 36L55 39C59 26 71 12 80 2Q84-2 85 7C89 23 91 42 82 52L76 60L77 67L83 73L79 73L82 77L78 76L79 81L74 80L73 84L69 82Q60 93 49 88L47 93L39 92L40 88L34 90L35 85L29 87L30 82L24 83L26 78L20 78L23 74L16 73L20 68L14 67Z"/><path fill="#77eadf" d="M55 42C58 29 70 13 80 3C76 13 71 31 69 49Z M21 15C28 17 36 34 41 47L31 50C29 36 26 24 21 15Z"/><path fill="#287d7b" d="M21 17C16 22 9 39 10 47Q10 54 21 61L31 51C29 38 26 24 21 17Z M82 5C85 15 88 34 84 44Q82 51 75 58L69 51C72 31 77 15 82 5Z"/><path fill="#287d7b" d="M82 8C86 24 88 42 78 53C84 42 83 23 82 8Z M20 20C15 32 11 43 12 48L18 55C14 43 17 32 20 20Z"/><path fill="#77eadf" d="M19 63L15 58L25 61L21 56L31 60L38 55Q44 42 55 42Q72 47 76 59L77 67L82 74L78 73L80 77L75 76L76 81L71 79Q60 92 50 87Q42 85 30 79L25 81L28 76L21 76L25 72L18 71L22 68L16 66Z"/><path fill="#77eadf" d="M25 72L36 66L47 66L41 72L32 75L27 77L29 74Z M45 80Q58 90 71 80Q65 90 51 86Z"/><path fill="#287d7b" d="M50 42Q62 44 64 56L59 52Q55 46 50 42Z M54 65Q37 56 39 75Q44 65 54 65Z"/><path fill="#287d7b" d="M38 53Q48 49 59 56L61 59Q48 55 39 55Z M71 57Q75 53 77 54L76 57L73 60Z"/><path fill="#77eadf" d="M40 59Q51 57 59 64Q49 69 40 59Z M73 62Q75 58 77 59Q77 65 73 68Z"/><path fill="#287d7b" d="M45 59Q50 58 53 61Q52 67 48 65Q44 64 45 59Z"/><path fill="#287d7b" d="M47 59L50 60L50 63L48 64Z M73 62L75 60L75 64L73 66Z"/><path fill="#287d7b" d="M60 70Q64 60 66 61Q70 60 75 70Q77 78 68 77Q59 76 60 70Z"/><path fill="#77eadf" d="M64 70Q67 65 67 70Q67 73 65 73Q63 73 64 70Z M71 68Q72 66 74 71Q74 74 72 73Q70 72 71 68Z"/><path fill="#287d7b" d="M47 73Q53 79 62 79Q69 78 73 80L73 82Q68 80 61 81Q51 80 47 73Z"/><path fill="#77eadf" d="M56 79L60 80L58 82Z"/></svg><span>Stand-In <small id="buildLabel" style="display:block;font-size:10px;font-weight:500;line-height:1.1" aria-live="polite"></small></span>
   </div>
-  <div class="installed-bar"><span class="eyebrow">In the game</span><div id="game" class="game" aria-live="polite"></div></div>
+  <label class="guided-theme" aria-label="Studio theme"><span>Theme</span><select id="guidedTheme" aria-label="Studio theme"><option value="system">System</option><option value="light">Light</option><option value="dark">Dark</option></select></label><div class="installed-bar"><span class="eyebrow">In the game</span><div id="game" class="game" aria-live="polite"></div></div>
 </header>
 <div id="update" class="update" role="status" hidden></div>
 
 <main class="bare">
   <nav class="library-rail" aria-labelledby="libraryHeading">
+    <div class="workspace-title"><span class="eyebrow">Workspaces</span><h2>Studio tools</h2></div>
+    <div class="workspace-stack" role="group" aria-label="Studio workspaces">
+      <button id="openAvatarStudio" type="button" class="workspace-card current"><span class="workspace-icon"><svg viewBox="0 0 24 24"><circle cx="12" cy="8" r="3"/><path d="M4 21v-2a8 8 0 0 1 16 0v2"/></svg></span><span><b>Avatar Studio</b><small>Looks, fit and gameplay</small></span><span class="workspace-arrow">›</span></button>
+      <button id="openFeel230" type="button" class="workspace-card"><span class="workspace-icon"><svg viewBox="0 0 24 24"><path d="M3 12h5l3-8 4 16 3-8h3"/></svg></span><span><b>Native Feel Lab</b><small>Fine-tune character motion</small></span><span class="workspace-arrow">›</span></button>
+      <button data-open-replay type="button" class="workspace-card"><span class="workspace-icon"><svg viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="3"/><path d="m10 8 6 4-6 4Z"/></svg></span><span><b>Game motion viewer</b><small>Replay recorded body poses</small></span><span class="workspace-arrow">›</span></button>
+      <button id="openTools221" type="button" class="workspace-card"><span class="workspace-icon"><svg viewBox="0 0 24 24"><path d="M12 22c-6-3-9-7-9-12V5l9-3 9 3v5c0 5-3 9-9 12Z"/><path d="m8 12 3 3 5-5"/></svg></span><span><b>Import Doctor &amp; recovery</b><small>Check files and restore builds</small></span><span class="workspace-arrow">›</span></button>
+    </div><div class="workspace-divider"></div>
+
     <div class="rail-top"><div><span class="eyebrow">Library</span><h2 id="libraryHeading">Avatars</h2></div>
       <button id="add" class="add" title="Import a VRM avatar"><span aria-hidden="true">+</span> Add VRM</button></div>
     <ul id="library"></ul>
     <input id="pickVrm" type="file" accept=".vrm" hidden>
+    <div id="copyLibraryNote" class="copy-library-note" hidden><span class="eyebrow">Test library · separate</span><p>Keep your existing avatars. Make independent copies for testing.</p><button type="button" id="openLibraryCopy" class="plain">Copy existing library →</button></div>
     <div class="rail-links">
+
+
+
       <button id="openDiagnostics" class="plain"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><path d="M2 13h5l3-8 4 15 3-7h5"/></svg>Diagnostics</button>
       <button id="openSettings" class="plain"><svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24"><path d="M4 7h2m6 0h8M4 17h8m6 0h2"/><circle cx="9" cy="7" r="3"/><circle cx="15" cy="17" r="3"/></svg>Settings</button>
     </div>
   </nav>
   <div class="studio-center">
-    <div class="viewport-heading"><div><span class="eyebrow">Workspace</span><h1>Avatar Studio</h1></div><span id="studioSelection"></span></div>
+    <div class="guided-steps" id="guidedSteps" role="group" aria-label="Avatar workflow" hidden>
+      <button type="button" data-step="avatar" class="here"><span>1</span>Avatar</button><i aria-hidden="true">›</i>
+      <button type="button" data-step="materials"><span>2</span>Appearance</button><i aria-hidden="true">›</i>
+      <button type="button" data-step="motion"><span>3</span>Gameplay</button><i aria-hidden="true">›</i>
+      <button type="button" data-step="ready"><span>4</span>Ready</button>
+    </div>
+    <div class="viewport-heading"><div><span class="eyebrow">Current avatar</span><h1 id="studioSelection"></h1></div><span id="guidedTarget" class="guided-target"></span></div>
     <section id="stage" aria-label="3D avatar preview">
     <canvas id="view" aria-label="3D avatar preview. Drag to rotate and scroll to zoom."></canvas>
     <div id="empty" class="empty">
@@ -40,9 +61,10 @@
       <button class="main" id="addBig">Choose a file</button>
     </div>
     <div id="busy" class="busy" hidden><span></span></div>
+    <div id="pickStatus" class="pick-status" aria-live="polite" hidden></div>
     <div id="picked" class="picked" hidden>
       <strong></strong><span></span>
-      <div><button id="hidePiece">Hide this piece</button><button id="hidePart">Hide the whole part</button><button id="unpick" class="plain" aria-label="Close">Close</button></div>
+      <div><button id="hidePiece">Hide this piece</button><button id="hidePart">Hide the whole part</button><button id="furPiece">Fur here</button><button id="unpick" class="plain" aria-label="Close">Close</button></div>
     </div>
     </section>
     <div id="tools" class="tools" hidden>
@@ -53,44 +75,13 @@
       <div class="group" role="group" aria-label="View options">
         <button data-tool="wire" aria-pressed="false">Triangles</button>
         <button data-tool="night" aria-pressed="false">Night</button>
+        <button data-tool="fur" aria-pressed="true" title="Show or hide the fur in this view only. Changes nothing on the avatar" hidden>Fur</button>
         <button data-tool="walk" aria-pressed="false" title="Simple movement of the last conversion; use Motion test for the original rig">Sample walk</button>
         <button id="resetStudioView" title="Reset the camera without changing the avatar">Reset view</button>
       </div>
       <p id="hint"></p>
       <p id="previewStatus" class="small preview-status"></p>
-    </div>
-  </div>
-
-  <aside id="panel" hidden aria-labelledby="appearanceHeading">
-    <div class="inspector-header">
-      <div class="inspector-heading"><h2 id="appearanceHeading">Inspector</h2></div>
-      <div class="edit-history" role="group" aria-label="Avatar edit history (does not undo game installation)">
-        <button id="undoEdit" type="button" disabled aria-keyshortcuts="Control+Z Meta+Z" title="Undo editor edits only (Ctrl+Z)">↶ Undo edit</button>
-        <button id="redoEdit" type="button" disabled aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" title="Redo editor edits only (Ctrl+Y / Ctrl+Shift+Z)">↷ Redo edit</button>
-        <small>Editor changes · Ctrl+Z / Ctrl+Y</small>
-      </div>
-      <div class="avatar-target">
-      <div class="target-name"><label for="name" class="eyebrow">Avatar name</label>
-      <input id="name" class="name" maxlength="80" spellcheck="false">
-      <p id="by" class="by"></p></div>
-      <div><h3 class="eyebrow">Replaces</h3>
-      <div class="who" role="group" aria-label="Character to replace">
-        <button data-who="jason">Jason</button>
-        <button data-who="lucia">Lucia</button>
-      </div>
-
-      </div></div>
-      <div class="inspector-tabs" role="tablist" aria-label="Inspector sections">
-        <button type="button" role="tab" id="tab-avatar" aria-controls="pane-avatar" aria-selected="true" tabindex="0" data-inspector="avatar">Avatar</button>
-        <button type="button" role="tab" id="tab-motion" aria-controls="pane-motion" aria-selected="false" tabindex="-1" data-inspector="motion">Motion</button>
-        <button type="button" role="tab" id="tab-materials" aria-controls="pane-materials" aria-selected="false" tabindex="-1" data-inspector="materials">Materials</button>
-        <button type="button" role="tab" id="tab-rig" aria-controls="pane-rig" aria-selected="false" tabindex="-1" data-inspector="rig">Rig</button>
-        <button type="button" role="tab" id="tab-parts" aria-controls="pane-parts" aria-selected="false" tabindex="-1" data-inspector="parts">Parts</button>
-      </div>
-    </div>
-    <div class="scroll">
-      <section class="inspector-pane" id="pane-motion" role="tabpanel" aria-labelledby="tab-motion" tabindex="0" hidden>
-      <details id="expressionStudio" class="expression-studio">
+      <details id="guidedPreview" class="guided-preview"><summary>Preview samples <small>Source tests only</small></summary>      <details id="expressionStudio" class="expression-studio">
         <summary><span>Expressions</span><small>Source preview</small></summary>
         <div class="expression-body">
           <p class="small">Try a mood, watch it loop, and tune how strongly each part moves. Full avatar fits the whole rig and angles the camera to show the tail. Closing this panel returns it to rest.</p>
@@ -142,15 +133,39 @@
           <p class="small" id="labWeatherStatus" role="status"></p>
         </div>
       </details>
-      <details id="gameplayLab" class="expression-studio lab-panel">
-        <summary><span>Gameplay preset</span><small>This avatar</small></summary>
+</details><button type="button" data-open-replay class="plain guided-replay">Real game motion →</button>
+    </div>
+  </div>
+
+  <aside id="panel" hidden aria-labelledby="appearanceHeading">
+    <div class="inspector-header">
+      <div class="inspector-heading"><h2 id="appearanceHeading">Tune avatar</h2></div>
+      <div class="edit-history" role="group" aria-label="Avatar edit history (does not undo game installation)">
+        <button id="undoEdit" type="button" disabled aria-keyshortcuts="Control+Z Meta+Z" title="Undo editor edits only (Ctrl+Z)">↶ Undo edit</button>
+        <button id="redoEdit" type="button" disabled aria-keyshortcuts="Control+Y Control+Shift+Z Meta+Shift+Z" title="Redo editor edits only (Ctrl+Y / Ctrl+Shift+Z)">↷ Redo edit</button>
+        <small>Editor changes · Ctrl+Z / Ctrl+Y</small>
+      </div>
+      <div class="inspector-tabs" role="tablist" aria-label="Inspector sections">
+        <button type="button" role="tab" id="tab-avatar" aria-controls="pane-avatar" aria-selected="true" tabindex="0" data-inspector="avatar">Avatar</button>
+        <button type="button" role="tab" id="tab-motion" aria-controls="pane-motion" aria-selected="false" tabindex="-1" data-inspector="motion">Gameplay</button>
+        <button type="button" role="tab" id="tab-materials" aria-controls="pane-materials" aria-selected="false" tabindex="-1" data-inspector="materials">Looks</button>
+        <button type="button" role="tab" id="tab-rig" aria-controls="pane-rig" aria-selected="false" tabindex="-1" data-inspector="rig">Rig</button>
+        <button type="button" role="tab" id="tab-parts" aria-controls="pane-parts" aria-selected="false" tabindex="-1" data-inspector="parts">Parts</button>
+      </div>
+    </div>
+    <div class="scroll">
+      <section class="inspector-pane" id="pane-motion" role="tabpanel" aria-labelledby="tab-motion" tabindex="0" hidden>
+      <details id="gameplayLab" class="expression-studio lab-panel guided-gameplay" open>
+        <summary><span>Gameplay</span><small>This avatar</small></summary>
         <div class="expression-body">
           <p class="small" id="gpTarget"></p>
+          <section id="gpRecommendedCard" class="gp-recommend"><span class="gp-check">✓</span><div><b id="gpProfileLabel">Current profile</b><small id="gpProfileHint">Tune supported effects for this avatar.</small></div><button type="button" id="gpRecommended" class="plain">Use recommended</button></section>
           <div id="gpControls" class="lab-controls"></div>
-          <button type="button" id="gpAudition" class="plain" disabled>Preview this wetness &amp; breeze</button>
+          <details class="guided-advanced" id="gpAdvanced"><summary><span>Advanced options</span><small>Off, inherit &amp; reset</small></summary><div id="gpAdvancedControls"></div><button id="gpInheritAll" type="button" class="plain">Inherit game defaults</button><p class="small">Experimental native switches stay in Native Feel Lab.</p></details>
+          <button type="button" id="gpAudition" class="plain" disabled>Preview weather</button>
           <p id="gpStatus" class="small" role="status"></p>
-          <div class="lab-actions"><button type="button" id="gpSave" disabled>Save preset to library</button><button type="button" class="plain" id="gpReload">Reload</button></div>
-          <div class="lab-actions"><button type="button" id="gpApply" disabled>Apply to game</button><button type="button" id="gpRevert" disabled>Remove game override</button></div>
+          <div class="lab-actions"><button type="button" id="gpSave" disabled>Save preset</button><button type="button" class="plain" id="gpReload">Reload</button></div>
+          <div class="lab-actions"><button type="button" id="gpApply" disabled>Apply to game</button><button type="button" id="gpRevert" disabled>Restore game inheritance</button></div>
         </div>
       </details>
       </section>
@@ -182,6 +197,18 @@
 
       </section>
       <section class="inspector-pane" id="pane-avatar" role="tabpanel" aria-labelledby="tab-avatar" tabindex="0">
+      <div class="avatar-target">
+      <div class="target-name"><label for="name" class="eyebrow">Avatar name</label>
+      <input id="name" class="name" maxlength="80" spellcheck="false">
+      <p id="by" class="by"></p></div>
+      <div><h3 class="eyebrow">Replaces</h3>
+      <div class="who" role="group" aria-label="Character to replace">
+        <button data-who="jason">Jason</button>
+        <button data-who="lucia">Lucia</button>
+      </div>
+
+      </div></div>
+
       <div id="quick" class="opts" aria-label="Quick appearance settings"></div>
       <p id="moves" class="moves"></p>
       <div id="notes"></div>
@@ -200,17 +227,23 @@
 
       </section>
       <section class="inspector-pane" id="pane-materials" role="tabpanel" aria-labelledby="tab-materials" tabindex="0" hidden>
-      <div id="surfaceControls" class="opts"></div>
+      <div class="guided-look-heading"><h2>Appearance</h2><p class="small">Adjust the authored look, then convert.</p></div><div id="surfaceControls" class="opts"></div><div id="qualityControls" class="opts"></div>
+      <details id="furEditor" class="guided-advanced"><summary>Fur <small id="furState">Off</small></summary>
+        <div id="furControls"></div>
+      </details>
+      <details class="guided-advanced material-glow"><summary>Glow &amp; emission <small>Advanced</small></summary>
       <h2>Glow</h2>
       <p id="glowText" class="small"></p>
       <ul id="glows" class="glows"></ul>
       <ul id="glowFiles" class="glows"></ul>
       <div class="glowAdd"><button id="glowMap" title="The picture with only the glowing places on black. In Unity it is the Emission Map, often called …_Emission.png. PNG or JPG, several at once if you like.">Add emission map</button><button id="glowPick" aria-pressed="false">Click what should glow</button><select id="glowAdd" aria-label="Choose a material and its emission map"></select><input id="pickMap" type="file" accept=".png,.jpg,.jpeg" multiple hidden></div>
 
-      <h2>Pictures</h2>
+      </details>
+      <h2>Materials</h2><label class="material-search">Find a material<input type="search" id="materialSearch" placeholder="Name or material"></label>
+      <details class="guided-advanced material-pictures" open><summary>Surface finish &amp; pictures <small>Per material</small></summary>
       <p class="small">Add your own colour, normal or glow picture to a material. PNG or JPG.</p>
       <ul id="mats" class="mats"></ul>
-      <input id="pickTex" type="file" accept=".png,.jpg,.jpeg" hidden>
+      <input id="pickTex" type="file" accept=".png,.jpg,.jpeg" hidden></details>
 
       </section>
     </div>
@@ -230,6 +263,40 @@
   </aside>
 </main>
 
+<dialog id="libraryCopy" aria-labelledby="libraryCopyTitle"><header class="guided-dialog-head"><div><span class="eyebrow">Independent test library</span><h2 id="libraryCopyTitle">Copy existing avatars</h2></div><button type="button" id="libraryCopyClose">Close</button></header><p>Original sources, settings and eligible builds stay in your existing library. Choose the avatars to copy; nothing is installed or overwritten.</p><div id="libraryCopyList" aria-live="polite"></div><label class="guided-check"><input type="checkbox" id="libraryCopySeparate"> Copy conflicting records as separate avatars instead of skipping them</label><p class="small" id="libraryCopyStatus" role="status"></p><button id="libraryCopyApply" type="button" class="main" disabled>Copy selected avatars</button></dialog>
+<dialog id="gameReplay" aria-labelledby="replayTitle">
+ <div class="gr-head"><div><span class="eyebrow">Avatar Studio / Game recordings</span><h2 id="replayTitle">Game motion viewer</h2></div><button id="replayClose" type="button">Close</button></div>
+ <p class="small">Replay a timestamped game pose on a converted model. Read-only: nothing is converted, installed, or sent anywhere.</p>
+ <div class="gr-picks"><label>Game character <select id="replayRole"><option value="jason">Jason</option><option value="lucia">Lucia</option></select></label>
+ <label>Model <select id="replayModel"><option value="assigned">Assigned game model</option><option value="library">Selected avatar's last conversion</option></select></label>
+ <button id="replayOpenFile" type="button">Open local recording…</button><input id="replayInput" type="file" accept=".standpose.json,.json" hidden></div>
+ <div class="gr-canvas"><canvas id="replayCanvas" aria-label="Converted model with real recorded body motion. Drag to orbit; scroll to zoom."></canvas></div>
+ <div class="gr-controls"><button id="replayPlay" type="button">Play</button><button id="replayPrev" type="button" aria-label="Previous recorded frame">Previous</button><button id="replayNext" type="button" aria-label="Next recorded frame">Next</button><button id="replayRest" type="button">Rest pose</button><button id="replayFit" type="button">Fit avatar</button><output id="replayTime" for="replayFrame"></output></div>
+ <label class="gr-frame">Recorded frame <input type="range" id="replayFrame" min="0" max="1" step="1" value="0"></label><p id="replayInfo" class="small"></p><p id="replayStatus" role="status" class="small"></p>
+</dialog>
+<dialog id="tools221" aria-labelledby="tools221Title">
+  <header class="local-tools-head"><div><span class="eyebrow">Avatar Studio / Local tools</span><h2 id="tools221Title">Import Doctor &amp; recovery</h2></div><button type="button" id="tools221Close">Close</button></header>
+  <p>Check what an avatar contains before converting. Recovery changes your library only, never the installed character.</p>
+  <label>Game character <select id="tools221Role"><option value="jason">Jason</option><option value="lucia">Lucia</option></select></label>
+  <section><h3>Import Doctor</h3><div class="local-tools-actions"><button id="tools221Inspect" type="button">Check a VRM file…</button><button id="tools221Refresh" type="button">Check selected avatar</button></div><input id="tools221Input" type="file" accept=".vrm" hidden>
+  <div id="tools221Results" aria-live="polite"></div><button id="tools221Copy" type="button" disabled>Copy sanitized report</button><small>Counts and findings only. No avatar names, paths, file hashes, raw logs or recordings.</small></section>
+  <section><h3>Source revisions</h3><p>Import changed source bytes as a separate library avatar. Global options carry over; material, mesh, rig and texture edits stay with the original.</p>
+  <button type="button" id="tools221Revision">Add revised VRM…</button><input id="tools221RevisionInput" type="file" accept=".vrm" hidden></section>
+  <section><h3>Saved builds</h3><p>Pin a finished conversion for this character. Restore checks every file and saves the displaced build first. It does not change the assigned game model or your editor settings.</p>
+  <div class="local-tools-actions"><button type="button" id="tools221Pin">Pin current build</button><select id="tools221Saved" aria-label="Saved builds"></select><button type="button" id="tools221Restore">Restore selected build</button></div></section>
+  <p id="tools221Status" role="status" aria-live="polite"></p>
+</dialog>
+<dialog id="feel230" aria-labelledby="feelTitle">
+<header class="local-tools-head"><div><span class="eyebrow">Avatar Studio / Experimental authoring tools</span><h2 id="feelTitle">Native Feel Lab</h2></div><button id="feelClose">Close</button></header>
+<p>Preview-only calibration. Source geometry, current conversion and installed models are never overwritten. Save records the recipe for these exact source bytes.</p>
+<div id="feelGrid"><div><div class="feelCanvas"><canvas id="feelCanvas"></canvas></div><div class="local-tools-actions"><button id="feelFit">Fit</button><button id="feelPlay">Play sample</button><button id="feelReset">Reset pose</button><label>Sample time <input type="range" id="feelTime" min="0" max="20" step=".02" value="0"></label><output id="feelClock">0 s</output></div><p id="feelStatus" role="status" aria-live="polite">Select a source avatar.</p></div>
+<div class="feelFields"><label>Calibration <select id="feelKind"><option value="attachment">1. Attachments</option><option value="breath">2. Exertion breathing</option><option value="ear">3. Ear gaze cue</option><option value="wet">4. Wet hair damping</option><option value="seat">5. Tail tuck</option><option value="paw">6. Paw contact marks</option><option value="lip">7. Lip seal marks</option></select></label>
+<p id="feelHint"></p>
+<div id="feelControls"></div>
+<div class="local-tools-actions"><button id="feelMarkA">Pick A</button><button id="feelMarkB">Pick B</button><button id="feelMarkC">Pick C</button><button id="feelClear">Clear marks</button></div>
+<p><small>Pick a visible surface vertex by clicking without dragging. A cyan, B amber, C violet. Markers store indexed source vertices, not world coordinates.</small></p>
+<p id="feelMetric" aria-live="polite"></p><button id="feelSave">Save source-bound recipe</button><p id="feelSaved" role="status"></p><details id="feelRuntime"><summary>Experimental game-wide switches</summary><p>Only a matching tested native experiment can enable these controls. They are off by default. Save only after closing the game; previous settings are backed up. These switches do not apply the source calibration recipes.</p><button id="feelNativeInstall" type="button" disabled>Install optional experiment</button><p id="feelNativeNote"></p><div id="feelRuntimeOptions"></div><button id="feelRuntimeSave" disabled>Save runtime switches</button><p id="feelRuntimeStatus" role="status"></p></details></div></div>
+</dialog>
 <dialog id="ask">
   <form method="dialog">
     <h2></h2><p></p>
@@ -251,6 +318,7 @@
     <p id="themeHint" class="small">Changes immediately in this browser. Avatar lighting stays unchanged.</p>
     <label>Game folder<input id="setGame" spellcheck="false" placeholder="The folder with GTA VI and its mods folder"></label>
     <label>Blender<input id="setBlender" spellcheck="false" placeholder="…\blender.exe"></label>
+    <label>Launcher folder<input id="setLauncher" spellcheck="false" placeholder="Only needed for fur: the folder with vodka.exe"></label>
     <p id="setError" class="error" role="alert"></p>
     <details id="gameExpressions" class="gameplay-expressions">
       <summary>Gameplay expression intensity <small>All avatars</small></summary>
@@ -274,5 +342,6 @@
 <div id="toast" role="status" aria-live="polite"></div>
 <script src="/ui/studio-lab.js"></script>
 <script type="module" src="/ui/app.js"></script>
+<script type="module" src="/ui/start-local-tools.js"></script>
 </body>
 </html>

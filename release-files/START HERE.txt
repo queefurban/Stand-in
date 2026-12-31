@@ -1,6 +1,6 @@
-STAND-IN 2.2.0
+STAND-IN 2.4.0
 
-Play GTA VI with your own VRM avatar as Jason or Lucia.
+Play GTA VI with your own VRM avatar as Jason or Lucia, with real fur if it has some.
 This is an early version. It has only run on a few PCs so far, so expect rough edges.
 
 NEW TO THIS? Open "Setup guide.html". It has every step with pictures, VIper
@@ -27,7 +27,8 @@ SET IT UP
   3. Start "1 Install the avatar mod". It checks your PC and says what is missing.
      Press Install. Your own files are backed up first.
   4. Start "2 Open Stand-In". It opens in its own window. Everything stays on your PC.
-  5. Drop your .vrm in, choose Jason or Lucia, press Convert, then Install.
+  5. Drop your .vrm in and choose Jason or Lucia. Fur? Open "Fur" on the right and move
+     the slider: up to 296,000 hairs, shown on the model right away. Then press Convert, then Install.
   6. Start the game the way you always do. SAVE YOUR GAME.
   7. Play as that character and press F2. The avatar goes on after a few seconds.
      F2 again brings the original back.
@@ -51,6 +52,11 @@ HAD AN EARLIER VERSION?
   To change the look of an avatar with a normal map, adjust Normal map strength,
   then Convert and Install it again. 100% is original; 50% softens the detail.
 
+  New in 2.4.0: FUR. A coat of up to 296,000 real hairs for any avatar, in its own colours,
+  that moves with the whole body. Jason and Lucia can each have one. There is nothing else
+  to download: Stand-In puts what the fur needs (VISE and a small plugin) into your
+  launcher's folder, and Undo takes it out again. Every avatar needs Convert and Install
+  once more, also those without fur. The Update button of an earlier version works too.
   New in 2.1.2: avatar diagnostics, VRM checks, staggered memory checks and
   separate palette checks for each character. No frame-rate gain is guaranteed.
   New in 2.1.1: in first person you no longer see the inside of your avatar's head. And
@@ -73,6 +79,10 @@ GOOD TO KNOW
     You can switch it off in VIper under Mod Settings.
   - The original shows for a moment after changing clothes. That is normal.
   - When an avatar goes on, the game stops for about half a second.
+  - Fur takes a few seconds longer than the avatar. When you start the game, the one you
+    don't play is without fur until you have switched once. A full coat costs frame rate:
+    if the game gets too slow, use fewer hairs.
+  - You have VISE already? It stays as it is, but it has to be version 1.2.1 or newer.
   - The game draws nothing see-through on an avatar. Glasses get solid. The clear
     layer over the eyes is left out for you.
   - A new graphics error or freeze can always happen with a mod like this. Save often.
@@ -97,7 +107,7 @@ everybody can see what you attach there.
 
 TAKE IT OUT AGAIN
 
-  1. In Stand-In, press Undo next to the character's name.
+  1. In Stand-In, press Undo next to the character's name. That takes the fur out too.
   2. Start "1 Install the avatar mod" and press Undo. Your files from before are back.
 
 Only use avatars that are yours, or whose license allows changes. Licenses: "Avatar mod\licenses".

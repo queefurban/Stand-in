@@ -12,7 +12,11 @@ before(async()=>{
   mod=await import(mu);
   const ep=uri(read('preview-expression.js').replace("from 'three'","from "+JSON.stringify(tu)));
   ({ExpressionPreview}=await import(ep));
+  const mo=uri(read('preview-motion.js').replace("from 'three'","from "+JSON.stringify(tu)));
+  const fu=uri(read('preview-fur.js').replace("from 'three'","from "+JSON.stringify(tu)));
   const stage=read('stage.js').replace("from 'three'","from "+JSON.stringify(tu))
+    .replace("from '/ui/preview-fur.js'","from "+JSON.stringify(fu))
+    .replace("from '/ui/preview-motion.js'","from "+JSON.stringify(mo))
     .replace("from '/ui/preview-material.js'","from "+JSON.stringify(mu))
     .replace("from '/ui/preview-expression.js'","from "+JSON.stringify(ep))
     .replace(/^import \{ (?:OrbitControls|GLTFLoader) \}.*$/gm,'');
@@ -144,5 +148,32 @@ test('full avatar one-shot camera fits real skinned wide body and long animated 
       }
     }
     p.reapply();assert.deepEqual(s.cam.position.toArray(),saved.toArray());assert.deepEqual(s.ctl.target.toArray(),aim.toArray());
+  }
+});
+
+// Same sample indexes as Three's accessor. A cache must not freeze a previous
+// bone or morph pose, mix two detached meshes' bind matrices, or mutate skin.
+test('cached fit matches the exact Three vertex path under mixed palettes, morph poses and visibility',()=>{
+  const root=new T.Group(),holder=new T.Group();root.add(holder);holder.position.set(-3,0,.4);holder.rotation.y=.62;
+  const bones=Array.from({length:4},(_,i)=>{const b=new T.Bone();b.position.set(.03*i,i?.26:1,.04*i);return b;});
+  holder.add(bones[0]);for(let i=1;i<bones.length;i++)bones[i-1].add(bones[i]);
+  const pos=[],ww=[],ii=[],delta=[];for(let i=0;i<270;i++){
+    const t=i/269;pos.push(-.2+.37*Math.sin(9*t),.4+t,.34*Math.cos(3*t));delta.push(t*.2,-.13*Math.cos(t*4),-.05*t);
+    ii.push(i%4,(i+1)%4,(i+2)%4,(i+3)%4);ww.push(.51,.26,.18,.05);
+  }
+  const make=()=>{const g=new T.BufferGeometry();
+    for(const [k,a] of Object.entries({position:[pos,3],skinWeight:[ww,4]}))g.setAttribute(k,new T.Float32BufferAttribute(...a));
+    g.setAttribute('skinIndex',new T.Uint16BufferAttribute(ii,4));g.morphAttributes.position=[new T.Float32BufferAttribute(delta,3)];g.morphTargetsRelative=true;
+    const m=new T.SkinnedMesh(g,new T.MeshStandardMaterial());m.userData.points=270;holder.add(m);return m;};
+  const a=make(),b=make();b.position.set(.3,.07,-.12);b.rotation.y=.5;root.updateMatrixWorld(true);
+  const sk=new T.Skeleton(bones);a.bind(sk);b.bind(sk);b.bindMode=T.DetachedBindMode;
+  const s=Object.assign(Object.create(Stage.prototype),{meshes:[a,b],model:root}), 
+    ref=(lim)=>{const box=new T.Box3(),v=new T.Vector3();root.updateMatrixWorld(true);
+      for(const m of s.meshes)if(m.visible){const n=m.userData.points,step=Math.max(1,Math.floor(n/lim));for(let i=0;i<n;i+=step)box.expandByPoint(m.getVertexPosition(i,v).applyMatrix4(m.matrixWorld));}return box;};
+  for(let f=0;f<32;f++){
+    a.morphTargetInfluences[0]=f%2?.8:0;b.morphTargetInfluences[0]=f%3?-.4:.2;b.visible=f%5!==0;
+    bones[1].rotation.z=.7*Math.sin(f*.23);bones[2].rotation.x=.8*Math.cos(f*.43);holder.position.x=-3+.2*Math.sin(f*.26);
+    for(const lim of [14,131,4000]){const out=s.measureVisibleBounds(lim),expected=ref(lim);
+      assert.ok(out.min.distanceTo(expected.min)<1e-12&&out.max.distanceTo(expected.max)<1e-12,'pose/weight/morph bound differs');}
   }
 });

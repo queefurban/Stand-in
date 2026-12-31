@@ -246,10 +246,12 @@ try:
     a = wait()
     s = ask("/api/state")
     ok("it comes back as the new version, under the same address", s and s["version"] == "9.9.9", (a, s and s["version"]))
-    ok("and says what happened", s and "and the avatar mod were updated to 9.9.9" in s["note"], s and s["note"])
+    ok("and says what happened", s and "and the matching avatar mod were updated to 9.9.9" in s["note"], s and s["note"])
     ok("the new mod is in", dll() == NEW and s["mod"]["version"] == "9.9.9" and s["mod"]["undo"])
     want = tree(d) if os.path.isdir(d) else {}
-    ok("no download is left behind", sorted(os.listdir(os.path.join(lib, "updates"))) == ["before"], os.listdir(os.path.join(lib, "updates")))
+    ok("no download is left behind",not os.path.exists(os.path.join(lib,"updates","new")))
+    native=[x for x in os.listdir(os.path.join(lib,"updates")) if x.startswith("native-")]
+    ok("native rollback checkpoint retains exact prior DLL",bool(native) and open(os.path.join(lib,"updates",native[0],"previous.dll"),"rb").read()==OLD)
     u = ask("/api/updates", {"now": True})
     ok("nothing more is offered", not u["app"] and not u["mod"] and u["how"] is None, u)
 finally:
@@ -263,7 +265,8 @@ try:
     ask("/api/updates/install", {})
     wait()
     s = ask("/api/state")
-    ok("a new version that dies: the old one is back by itself", s and s["version"] == "2.1.1" and "put back" in s["note"], s and s["note"])
+    ok("a new version that dies: the old one is back by itself", s and s["version"] == "2.1.1" and "previous app and mod were restored" in s["note"], s and s["note"])
+    ok("the previous native DLL was restored as well",dll()==OLD)
     ok("with every file as before", tree(top) == was, [k for k in was if tree(top).get(k) != was[k]][:4])
 finally:
     end()

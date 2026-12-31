@@ -54,7 +54,7 @@ function Write-History($list) {
 function Get-Package {
     $j = Read-Text (Join-Path $here 'mod.json') | ConvertFrom-Json
     foreach ($f in $j.files.PSObject.Properties) {
-        if ((Get-Sha (Join-Path $here $f.Name)) -ne $f.Value) { throw "$($f.Name) is missing or damaged. Unpack the whole zip again. If it happens again, your antivirus may have removed the file: tell the person who sent you this." }
+        if ((Get-Sha (Join-Path $here $f.Name)) -ne $f.Value) { throw "$($f.Name) is missing or damaged. Unpack the whole zip again. If it happens again, your antivirus may have removed the file: say so on the project's GitHub page." }
     }
     $j
 }
@@ -103,6 +103,19 @@ function Test-Start($p) {
 }
 function Get-Open { @(Get-Process | Where-Object { $_.ProcessName -match "^($Running)$" } | ForEach-Object { $_.ProcessName } | Sort-Object -Unique) }
 
+function Get-Fur($root) {
+    # what the fur coat finds in a launcher's folder. VISE runs the plugin that draws it; Stand-In adds it where there is none
+    $ini = Join-Path $root 'vise.ini'; $dir = 'plugins'
+    if (Test-Path -LiteralPath $ini) { $m = [regex]::Match((Read-Text $ini), '(?mi)^\s*plugins_dir\s*=\s*"?([^"\r\n]+?)"?\s*$'); if ($m.Success) { $dir = $m.Groups[1].Value } }
+    $dir = if ([IO.Path]::IsPathRooted($dir)) { $dir } else { Join-Path $root ($dir -replace '/', '\') }
+    $proxy = Test-Path -LiteralPath (Join-Path $root 'xinput1_4.dll'); $core = Test-Path -LiteralPath (Join-Path $root 'vise_core.dll')
+    $version = ''
+    if ($core) { try { $version = [string](Read-Text (Join-Path $root 'vise-bundle.json') | ConvertFrom-Json).version } catch { } }
+    $old = $false; if ($version -match '^\d+(\.\d+){1,3}') { $old = [version]$Matches[0] -lt [version]'1.2.1' }
+    [pscustomobject]@{ plugins = $dir; version = $version
+        state = if (Test-Path -LiteralPath (Join-Path $root 'xinput1_4.dll.off')) { 'off' } elseif ($proxy -and -not $core) { 'other' } elseif (-not $core) { 'none' } elseif ($old) { 'old' } else { 'ok' }
+        coats = @(Find-Files (Join-Path $dir 'modmee_conv\kit\ingame') 'standin-fur-*' | Where-Object { $_.PSIsContainer }).Count }
+}
 function Get-Look([string]$chosen) {
     $r = [ordered]@{ lines = New-Object Collections.ArrayList; stop = ''; done = $false; undo = $false; game = ''; package = $null; launchers = @(); open = @() }
     function Say($kind, $text) { [void]$r.lines.Add([pscustomobject]@{ kind = $kind; text = $text }); if ($kind -eq 'no' -and -not $r.stop) { $r.stop = $text } }
@@ -132,6 +145,16 @@ function Get-Look([string]$chosen) {
         if ($r.launchers -and -not $with) { Say 'warn' "VIper isn't connected to $(Join-And $names) yet, so the mod wouldn't start. Open VIper and turn it on for VODKA. You can install before or after that." }
         elseif (-not $r.launchers) { Say 'warn' "I can't see whether VIper is turned on for your launcher. Check it in VIper, on the Launcher page under Your runtimes. Without that the mod doesn't start." }
         elseif ($without) { Say 'warn' "VIper is connected to $(Join-And $with.name) but not to $(Join-And $without.name). Avatars only work where it is connected." }
+    }
+    foreach ($x in @($r.launchers | Sort-Object root -Unique)) {
+        $f = Get-Fur $x.root
+        switch ($f.state) {
+            'ok' { Say 'yes' "VISE $($f.version) is in $($x.name). Avatars with fur use it as it is" }
+            'none' { Say 'info' "Fur: Stand-In adds what it needs to $($x.name) when you install an avatar with fur" }
+            'old' { Say 'warn' "VISE in $($x.name) is version $($f.version). Avatars with fur need 1.2.1 or newer, so update VISE first. Avatars without fur work as they are." }
+            'off' { Say 'warn' "VISE is switched off in $($x.name) (xinput1_4.dll.off). Avatars with fur need it. Avatars without fur work as they are." }
+            'other' { Say 'warn' "Another mod loader (xinput1_4.dll) sits in the folder of $($x.name). It is left alone, so avatars with fur won't work there. Avatars without fur do." }
+        }
     }
     $r.open = Get-Open
     if ($r.open) { Say 'no' "Close these first: $($r.open -join ', ')" }
@@ -209,6 +232,11 @@ function Undo-Mod {
     if (-not $h) { throw 'There is nothing to undo.' }
     $e = $h[-1]
     if ((Get-Sha (Join-Path $Viper "mods\$DLL")) -ne $e.sha256) { throw 'The mod file was replaced by something else since, so it was left alone.' }
+    # the fur hangs on this mod: it goes first, in Stand-In, which has the backups for it
+    $bak = $e.files | Where-Object { $_.path -like "*$DLL" }; $keeps = -not $bak
+    if ($bak -and $bak.before) { $keeps = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes((Join-Path $e.folder $bak.backup))).Contains('fur coat:') }
+    $left = @(Get-Launchers | Where-Object { (Get-Fur $_.root).coats })
+    if (-not $keeps -and $left -and (Test-Path -LiteralPath (Join-Path $Library 'fur-installs.json'))) { throw 'An avatar with fur is still installed. Open Stand-In first, press Undo for Jason and for Lucia, then come back here.' }
     Restore-Entry $e -KeepCurrent
     Write-History @($h | Select-Object -SkipLast 1)
     if ($e.files | Where-Object { $_.path -like "*$DLL" -and $_.before }) { 'Undone. The version from before is back. Avatars you installed stay in the game folder (mods\models).' }
@@ -254,6 +282,9 @@ function New-Report([string]$chosen) {
         & $add (Join-Path $Viper "mods\$TOML") 'settings-viper.toml' 1MB 1MB; & $add (Join-Path $Viper 'runtimes.toml') 'viper-runtimes.toml' 100KB 100KB; & $add (Join-Path $Viper 'launcher.log') 'viper-launcher.log' 200KB 400KB; & $add (Join-Path $Viper 'logs\viper-core.log') 'viper-core.log' 1MB 1MB; & $add $history 'installs.json' 1MB 1MB
         foreach ($x in $l.launchers) {
             & $add $x.log "$($x.name)-launcher.log" 300KB 2MB; & $add (Join-Path $x.root 'vise.log') "$($x.name)-vise.log" 200KB 400KB
+            $p = (Get-Fur $x.root).plugins
+            & $add (Join-Path $p 'modmee.log') "$($x.name)-fur.log" 500KB 2MB; & $add (Join-Path $p 'modmee.ini') "$($x.name)-fur.ini" 50KB 50KB; & $add (Join-Path $x.root 'vise.ini') "$($x.name)-vise.ini" 50KB 50KB
+            foreach ($f in Find-Files $p 'modmee_character*.txt') { & $add $f.FullName "$($x.name)-$($f.Name)" 50KB 50KB }
             foreach ($f in @(Find-Files $x.data '*\crashes.log') + @(Find-Files $x.data '*\settings.ini')) { & $add $f.FullName "$($x.name)-$($f.Name)" 50KB 300KB }
         }
         foreach ($lib in $Library, (Join-Path (Split-Path -Parent $here) 'Stand-In\library')) {
@@ -300,7 +331,7 @@ function Add-Label($text, $size, $color, $bottom, [switch]$Bold) {
     $stack.Controls.Add($x); $x
 }
 $title = Add-Label 'Avatar mod' 16 'text' 2 -Bold
-$under = Add-Label 'Lets Jason and Lucia wear avatars made with Stand-In.' 10 'dim' 12
+$under = Add-Label 'Lets Jason and Lucia wear avatars made with Stand-In, with fur if you like.' 10 'dim' 12
 $list = New-Object Windows.Forms.TableLayoutPanel -Property @{ ColumnCount = 2; AutoSize = $true; AutoSizeMode = 'GrowAndShrink'; BackColor = (Get-Color 'card'); Padding = New-Object Windows.Forms.Padding([int](12 * $scale)); MinimumSize = New-Object Drawing.Size($wide, 0); MaximumSize = New-Object Drawing.Size($wide, 0); Margin = New-Object Windows.Forms.Padding(0, 0, 0, [int](12 * $scale)) }
 $stack.Controls.Add($list)
 $said = Add-Label ' ' 10 'text' 12
@@ -310,7 +341,8 @@ function Add-Button($text, [switch]$Main) {
     $b = New-Object Windows.Forms.Button -Property @{ Text = $text; AutoSize = $true; FlatStyle = 'Flat'; Padding = New-Object Windows.Forms.Padding([int](8 * $scale), [int](4 * $scale), [int](8 * $scale), [int](4 * $scale)); Margin = New-Object Windows.Forms.Padding(0, 0, [int](8 * $scale), 0); BackColor = $(if ($Main) { Get-Color 'go' } else { Get-Color 'card' }); ForeColor = (Get-Color 'text'); UseMnemonic = $false }
     $b.FlatAppearance.BorderSize = 0; $row.Controls.Add($b); $b
 }
-$bGo = Add-Button 'Install' -Main; $bUndo = Add-Button 'Undo'; $bFolder = Add-Button 'Choose game folder'; $bLook = Add-Button 'Look again'; $bReport = Add-Button 'Make a report'
+$bGo = Add-Button 'Install' -Main; $bOpen = Add-Button 'Open Stand-In' -Main; $bUndo = Add-Button 'Undo'; $bFolder = Add-Button 'Choose game folder'; $bLook = Add-Button 'Look again'; $bReport = Add-Button 'Make a report'
+$standin = Join-Path (Split-Path -Parent $here) 'Stand-In\Stand-In.cmd'
 $script:chosen = $Game; $script:open = ''
 function Show-Said($text, $color) { $said.Text = $text; $said.ForeColor = Get-Color $color }
 function Update-Window {
@@ -326,7 +358,7 @@ function Update-Window {
     $list.ResumeLayout()
     $title.Text = if ($l.package) { "Avatar mod, $($l.package.version)" } else { 'Avatar mod' }
     $bGo.Visible = -not $l.stop -and -not $l.done
-    $bUndo.Visible = $l.undo; $bFolder.Visible = -not $l.done -or [bool]$script:chosen
+    $bOpen.Visible = $l.done -and (Test-Path -LiteralPath $standin); $bUndo.Visible = $l.undo; $bFolder.Visible = -not $l.done -or [bool]$script:chosen
     $l
 }
 function Invoke-Step($what) {
@@ -335,6 +367,7 @@ function Invoke-Step($what) {
     $form.Cursor = 'Default'
 }
 $bGo.Add_Click({ Invoke-Step { Install-Mod $script:chosen } })
+$bOpen.Add_Click({ Start-Process -FilePath $standin -WorkingDirectory (Split-Path -Parent $standin) -WindowStyle Hidden; Show-Said 'Stand-In is opening in a window of its own. You can close this one.' 'yes' })
 $bUndo.Add_Click({ if ([Windows.Forms.MessageBox]::Show('Put everything back the way it was before this install? Your avatars stay.', 'Undo', 'YesNo', 'Question') -eq 'Yes') { Invoke-Step { Undo-Mod } } })
 $bLook.Add_Click({ Invoke-Step { ' ' } })
 $bFolder.Add_Click({

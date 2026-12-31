@@ -15,7 +15,7 @@ import tempfile
 
 KEY = {"lucia": "to", "jason": "jason_to"}
 PARTS = (".glb", ".tex", "_n.tex", "_s.tex", "_e.tex", ".dds", "_n.dds", "_s.dds", "_e.dds",
-         "_springs.bin", "_hands.bin", "_faces.bin", "_weight.bin", "_cloth.bin", "_portrait.tex")
+         "_springs.bin", "_hands.bin", "_faces.bin", "_weight.bin", "_cloth.bin", "_fur.bin", "_portrait.tex", "_coat_e.tex")
 import weather_surface
 import wet_color
 PARTS += weather_surface.EXTS + wet_color.EXTS
@@ -323,7 +323,7 @@ class Installer:
             if isinstance(e, OSError):
                 raise InstallError(f"Copying into the game folder failed: {e}")
             raise
-        return dict(file=stem + ".glb", before=entry["before"].split(":", 1)[-1])
+        return dict(value=value, file=stem + ".glb", before=entry["before"].split(":", 1)[-1])
 
     def undo(self, target):
         self._guard()

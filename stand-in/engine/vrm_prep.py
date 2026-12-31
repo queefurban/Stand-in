@@ -24,7 +24,7 @@ REQUIRED = ["hips", "spine", "head"] + [s + b for s in ("left", "right") for b i
 KIND_NAMES = {0: "tail", 1: "ears", 2: "hair and cloth", 3: "whiskers", 4: "wings", 5: "jaw", 6: "eyes"}
 
 
-INFO_FORMAT = 10  # goes up when summary() says more; the window then reads stored files again
+INFO_FORMAT = 11  # goes up when summary() says more; the window then reads stored files again
 KIND_IDS = {"tail": 0, "ears": 1, "hair": 2, "whiskers": 3, "wings": 4}
 
 # The face movements the mod knows. For each: names of shapes that do it, as they come in face-tracking sets (ARKit, Unified
@@ -1070,6 +1070,20 @@ class Vrm:
 
     # ---------------------------------------------------------------- loose pieces inside a part
     def pieces(self, pid):
+        """Cache immutable exact topology within this source Vrm instance."""
+        cache=getattr(self,"_piece_cache",None)
+        if cache is None:self._piece_cache=cache={}
+        if pid in cache:return cache[pid]
+        tri,lab=self._pieces_uncached(pid)
+        # Bounded to one million triangles; the source instance itself is replaced on any
+        # source/profile/hash change. Cache never crosses a revision.
+        if len(tri)<=1_000_000:
+            if sum(len(q[0]) for q in cache.values())+len(tri)>1_000_000:cache.clear()
+            tri.flags.writeable=False;lab.flags.writeable=False
+            cache[pid]=(tri,lab)
+        return tri,lab
+
+    def _pieces_uncached(self, pid):
         """(triangles x 3 vertex numbers, a piece label per triangle). A piece is what hangs together."""
         mi, pi = (int(x) for x in pid.split("."))
         p = self.js["meshes"][mi]["primitives"][pi]
@@ -1078,6 +1092,7 @@ class Vrm:
         tri = idx[:len(idx) // 3 * 3].reshape(-1, 3)
         _, w = np.unique(np.round(pos * 1e5).astype(np.int64), axis=0, return_inverse=True)
         t = w.reshape(-1)[tri]
+        if not len(t):return tri,np.empty(0,dtype=np.int64)
         lab = np.arange(t.max() + 1)
         while True:
             m = np.minimum(np.minimum(lab[t[:, 0]], lab[t[:, 1]]), lab[t[:, 2]])
@@ -1412,6 +1427,7 @@ class Vrm:
             raise VrmError("The VRM has malformed metadata, mesh or material properties. Re-export the avatar and try again.") from e
 
     def _summary(self):
+        import fur_choice
         meta = (self.v1 or self.v0).get("meta", {}) or {}
         if self.v1:
             lic = dict(title=meta.get("name", ""), author=", ".join(meta.get("authors", [])), modify=meta.get("modification", "prohibited"),
@@ -1441,7 +1457,7 @@ class Vrm:
                                viseme_spread_ee=any(self.target_names(m)[t].lower()=="viseme_ee" for m,t,w in self._studio_poses.get("VisSpread",[])), face=[m for m, _, _ in self.face], fingers=sum("Thumb" in k or any(f in k for f in ("Index", "Middle", "Ring", "Little")) for k in self.human),
                                wings="wrist" if self.hand_wings() else "back" if any(c["kind"] == 4 for c in self.springs) else "",
                                glow=any(m["glow"] for m in mats), normals=any(m["normal"] for m in mats)),
-                    clear=self.clear_layers(), chains=chains, notes=sorted(set(self.notes)),
+                    fur=fur_choice.summary(self, height), clear=self.clear_layers(), chains=chains, notes=sorted(set(self.notes)),
                     preflight=dict(warnings=sorted(set(self.notes)), info=dict(vertices=sum(self.js["accessors"][p["attributes"]["POSITION"]]["count"] for m in self.js.get("meshes", []) for p in m.get("primitives", []) if "POSITION" in p.get("attributes", {})), images=len(self.js.get("images", [])), binary_bytes=len(self.bin))), format=INFO_FORMAT)
 
 

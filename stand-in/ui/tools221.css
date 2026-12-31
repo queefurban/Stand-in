@@ -1,0 +1,12 @@
+/* Fixed viewport keeps playback controls visible without a second permanent renderer. */
+#gameReplay{width:min(900px,94vw);max-width:96vw;max-height:92vh;overflow:auto;box-sizing:border-box;background:var(--studio-panel);color:var(--studio-text);border:1px solid var(--studio-border);border-radius:14px;padding:16px}
+#gameReplay::backdrop{background:#0b100dde}#gameReplay .gr-head,#gameReplay .gr-picks,#gameReplay .gr-controls,#gameReplay .gr-frame{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+#gameReplay .gr-head{justify-content:space-between}#gameReplay h2{margin:0}#gameReplay p{margin:8px 0}
+#gameReplay .gr-picks label{display:grid;gap:3px;font-size:12px}#gameReplay .gr-canvas{height:clamp(185px,46vh,510px);position:relative;margin:10px 0;background:var(--studio-stage);border-radius:8px;overflow:hidden}
+#gameReplay canvas{display:block;width:100%;height:100%}#gameReplay .gr-frame{margin:8px 0}#replayFrame{flex:1;min-width:90px}
+#replayTime{font-variant-numeric:tabular-nums;margin-left:auto}#replayInfo{overflow-wrap:anywhere}
+
+#tools221{width:min(580px,94vw);max-height:88vh;overflow:auto;border:1px solid var(--studio-border);border-radius:14px;color:var(--studio-text);background:var(--studio-panel);padding:18px}
+#tools221::backdrop{background:#0b100dce}#tools221 h2,#tools221 h3,#tools221 h4{margin:2px 0 7px}#tools221 section{border-top:1px solid var(--studio-border);padding:14px 0 5px;margin-top:12px}#tools221 p{margin:7px 0}
+.local-tools-head,.local-tools-actions{display:flex;align-items:center;gap:7px;flex-wrap:wrap}.local-tools-head{justify-content:space-between}#tools221 small{display:block;color:var(--studio-muted);margin-top:6px}
+#tools221 dl{display:grid;grid-template-columns:minmax(120px,1fr) 2fr;gap:4px 10px;margin:8px 0}#tools221 dd{margin:0}#tools221 dt{font-weight:600}#tools221Results{margin-top:10px}#tools221Status{min-height:1.5em}#tools221 ul{padding-left:20px}

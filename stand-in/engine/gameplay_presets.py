@@ -25,6 +25,9 @@ KEYS.update({
     "wetness_strength": ("Wet appearance",0,1,"Controls the visible wet surface on a prepared model. Zero keeps the dry material."),
     "adaptive_secondary": ("Adaptive secondary motion",False,None,"Update some cosmetic motion less often on distant companions. Primary animation and cloth collision stay at their usual rate."),
 })
+# New imports start with supported effects enabled; older missing/partial profiles
+# retain inheritance. The optional experimental runtime is independent.
+RECOMMENDED={k:a[1] for k,a in KEYS.items()}|{"wind_enabled":True,"wetness_strength":1.0,"adaptive_secondary":True}
 META = {"asset","owner","schema","size","crc32"}
 LIMIT = 64*1024
 def fail(s): raise InstallError(s)
@@ -270,7 +273,7 @@ def _runtime(i,mod,aid,owner,role,*,fresh=False):
 def _response(role,local,rt,inherited):
     _,_,d,rev,_=local
     controls=[dict(key=k,kind="boolean" if limit is None else "number",label=label,min=None if limit is None else 0,max=limit,step=None if limit is None else .01,default=default,inherited=inherited[k],hint=hint) for k,(label,default,limit,hint) in KEYS.items()]
-    return dict(schema=SCHEMA,target=role,revision=rev,values=d["roles"].get(role,{}),controls=controls,runtime=rt)
+    return dict(schema=SCHEMA,target=role,revision=rev,values=d["roles"].get(role,{}),recommended=RECOMMENDED.copy(),controls=controls,runtime=rt)
 
 def snapshot(directory,aid,role,i,mod):
     local=_local(directory,aid,role);rt,inh,_=_runtime(i,mod,aid,local[4],role)

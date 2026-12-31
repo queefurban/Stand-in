@@ -177,3 +177,91 @@ After an update an avatar can say that it was made with an earlier version. It k
 - Objects that hang loose in the scene and aren't attached to a bone are left out.
 
 Three.js, which draws the 3D view, is under the MIT license (`ui/vendor/three-LICENSE.txt`).
+
+The fur coat uses work of others, changed for this app. Their license texts are in `licenses/`:
+
+- Modmee, which draws the coat in the game: GPL-3.0 (`licenses/modmee/`).
+- vicerpf, which reads and writes the game's file format: `licenses/vicerpf-LICENSE.txt`.
+- OpenRAGE, parts of the file format: MIT, with what it uses itself in `licenses/openrage-third-party.md`.
+- The scripts for streamed models: MIT (`engine/coat/LICENSE-streamed-models.txt`).
+
+
+### 2.2.1: Game motion viewer, Import Doctor & recovery
+
+Open **Game motion viewer** and pick a matching local .standpose.json recording for Jason or Lucia. Playback uses the recorded time samples on a converted model, not the generated walking sample. No game recordings are bundled. Only primary body motion and supported twist derivation are replayed, not face, cloth, hair, weather, camera or exact game shading.
+
+**Import Doctor & recovery** checks a VRM before import, describes the current avatar, and copies an allowlisted, sanitized report. Atlas memory is an estimate for a single uncompressed sheet. Time is a past measurement when available, not a prediction. Add a revised VRM as a new library avatar; no geometry-indexed edits are reassigned. Pin a completed build for a character, then restore it only in the library after verifying the saved files. The previous build is saved before replacement. Installation is always separate.
+
+### 2.3.0 local experiment: Native Feel Lab
+
+Seven explicit source-rig calibration tools with source-bound recipes and reversible previews. The attachment tests inspect real indexed skin weights and spring-associated bones; the tail/foot/lip tools report picked geometric measurements rather than assuming real vehicle/floor or phoneme state. These recipes are preview-only and not consumed by conversion. The optional, default-off native experiments are effort-sensitive breathing, fresh gaze cue on restricted ears and wet free-hair damping. The default supplied Avatar mod remains public 2.2.0. See 2.3.0 Test Guide.txt for optional closed-game installation, guarded toggles and exact rollback. No in-game native acceptance or fur shader proof.
+
+
+### Guided Studio / Test 2
+
+Prominent workspace navigation, four-step workflow, compact grouped gameplay
+settings, common Look controls, shared viewport source samples, hidden advanced
+off/inherit and named per-avatar sliders. New imports initialize recommended
+supported local gameplay profiles; older library preferences are unchanged.
+Save and Apply remain explicit. Independent copy from prior library is available
+only in a configured test sandbox and never replaces existing records or copies
+game install identity/config. The same isolated 2.3.0 test library as Test 1 is
+used. The optional experimental native runtime remains unchanged and off.
+Public one-click updates verify official ZIP and manifest and roll back both
+app and native runtime on failure; this marked test copy cannot self-update.
+
+
+### Fur
+
+In Looks, open **Fur** and move the slider. It is off by default. Automatic finds the furry parts by their names
+and leaves eyes, nose, mouth, paw pads, claws, horns, clothes, thin wing skin and skin under clothes bare. Each part
+has a tick, so you can correct it. **Pick parts** grows fur only on what you tick. You can also click a part on the
+model and choose **Fur here**. The model shows the fur right away, also while you
+move the sliders. After Convert, Last conversion shows the finished coat. The Fur button above the model hides it in the
+view only. The light in the game is different, and Convert finds nose, eyelids, paw pads and claws more exactly than the live view.
+
+The hairs are a coat of its own over the avatar, up to 296,000 of them. They take the colour and the glow of the skin
+they stand on, and they move with it: body, tail, ears, fingers, breathing and face. The slider sets how many. The
+panel says about how many that will be, and how many the last conversion has. Under Advanced settings: length,
+thickness, how far it stands off, messiness, length by region and density by part. Pictures with see-through areas are
+cut to their outline first, as always.
+
+There is nothing else to download for it. The fur is drawn by a small plugin that runs on
+[VISE](https://github.com/letilav0/VISE). When you press Install for an avatar with fur, Stand-In puts both into your
+launcher's folder. If VISE is there already, it stays as it is; it has to be 1.2.1 or newer. Undo takes out what was
+put in, but leaves VISE when you use other plugins with it by then.
+
+Jason and Lucia can each have a coat, and both are seen with it at the same time. After F2 or a switch it takes some
+seconds until it is on. When you start the game, the one you don't play is without fur until you have switched once.
+The game's own limit is 296,000 hairs for each of them. An avatar with a lot of furry skin gets thicker hairs, so that
+it still looks covered. A Lucia avatar with fur that was converted before this version has to be converted again.
+
+
+### Local Test 4 / startup and mesh selection
+
+The title under Stand-In shows the specific build (2.3.0 · Local Test 4 for this
+kit). When two versions share the same library, a newer launcher only reopens
+an authenticated, exact matching build. A different or nonresponsive living
+copy is refused rather than silently reopening its UI or writing alongside it.
+Close the older windows, wait approximately 20 seconds for their local server
+to finish, and launch again. A proved-dead process record can be superseded.
+There is no forced process termination, automatic profile migration or game
+operation. Earlier executables cannot retroactively acquire this new lock:
+do not start an old copy alongside the new one.
+
+Single click the **Original + edits** model to select a connected mesh piece.
+Repeated picks use exact current posed vertices and bounded cached triangle
+boxes. The picked mesh uses the active hidden-triangle index mapping; a
+repeated selection of the same component does not ask the converter again.
+Click and drag rotates, right click/pan and returning to the initial point
+after a drag are not selections. Results from an older click, closed selection,
+other source or previous preview are ignored. Tint overlays reuse their GPU
+buffers and track live source morphs; ordinary picking no longer reads colour
+textures. Use Glow's colour mode only when you actually need the colour.
+Ctrl+Z retains editor undo for hiding pieces.
+
+Picking matches the exact posed triangle surface and existing source part IDs.
+It does not claim pixel-perfect shader/alpha-test selection or new collision
+physics; use the Parts list if layered transparency makes an intended source
+surface hard to reach. Only triangle-list source primitives can be hidden as
+individual pieces. No changes to model conversion geometry or native runtime.

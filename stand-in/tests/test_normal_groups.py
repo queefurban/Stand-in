@@ -76,6 +76,6 @@ class Creases(unittest.TestCase):
                 (build/"report.json").write_text(json.dumps(dict(ok=True,mark=old,engine=app.ENGINE)),encoding="utf8")
                 status=lib.full("sample")["builds"]["jason"]
                 self.assertFalse(status["current"]);self.assertTrue(status["engine_old"])
-                self.assertEqual(app.ENGINE,5)
+                self.assertEqual(app.ENGINE,6)
 
 if __name__=="__main__":unittest.main()

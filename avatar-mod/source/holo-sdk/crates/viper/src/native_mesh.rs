@@ -2727,6 +2727,7 @@ pub struct NativePedMeshSwap {
     exposure_log_at: [Option<u64>; 5],
     palette_sweep_wait: u8,
     remaps:Vec<(Vec<u16>,Vec<u16>)>,
+    coat_places: Vec<crate::fur_coat::Place>, // where the body parts hang, for the fur coat
     /// Extra drawables hidden by bucket mask (render-data paths): (drawable, original masks).
     hidden_drawables: Vec<(usize, [u32; 4])>,
     /// Components whose geometries were silenced (meshlet header count 0): (MeshletData, header).
@@ -4158,6 +4159,7 @@ impl NativePedMeshSwap {
             killed: Vec::new(),
             parts: Vec::new(),
             remaps:Vec::new(),
+            coat_places: Vec::new(),
             env_air: envwind_next::Air::default(),
             env_exposure: envwind_next::SensorCache::default(),
             exposure_log_at: [None; 5],
@@ -4326,6 +4328,10 @@ impl NativePedMeshSwap {
         }
         let mut cands: Vec<Cand> = Vec::new();
         for i in 0..comp_count {
+            // the suit a fur coat hangs on is bigger than the body pieces and would win the legs, but it isn't one of them
+            if crate::fur_coat::is_suit(rd_chk::<usize>(rd_ptr + nm::RD_COMP_RECORDS).filter(|p| plausible(*p)).and_then(|p| rd_chk::<u32>(p + i * 0x110 + 0x10))) {
+                continue;
+            }
             let entry = entries_ptr + i * nm::COMP_ENTRY_STRIDE;
             let drw = unsafe { rd::<usize>(entry + comp_slot) };
             if !plausible(drw) {
@@ -4917,11 +4923,16 @@ impl NativePedMeshSwap {
                 }
                 if NATIVE_TWIST.load(core::sync::atomic::Ordering::Relaxed) && far_known && !rolls.is_empty() {
                     let mut said = String::new();
+                    let far = far_list(entries_ptr + c.idx * nm::COMP_ENTRY_STRIDE, &orig_pal, &joint_ids.iter().filter_map(|x| *x).collect::<Vec<u32>>()).unwrap_or_default();
                     for &(r, f, h, lo, hi) in &rolls {
                         let near = roll_slot(&orig_pal, &pal0, &map0, &parents, &binds, [targets[f], targets[h]], [lo, hi], |id| skeleton_bone_index(skel, id).map(|i| i as usize));
                         if let Some((k, at)) = near {
                             map0[r] = k as u16;
-                            turning.push((k as u16, c.map[f]));
+                            if let Some(q) = far_roll(k, &orig_pal, &pal, &far) {
+                                c.map[r] = q as u16;
+                                said.push_str(&alloc::format!(" far {q}"));
+                            }
+                            turning.push((k as u16, c.map[r]));
                             said.push_str(&alloc::format!(" {}={k} ({:.0} %)", asset.joint_names[r], at * 100.0));
                         }
                     }
@@ -6115,6 +6126,36 @@ impl NativePedMeshSwap {
         let mut parts: Vec<HostPatch> = Vec::new();
         let mut hosts_used: Vec<usize> = Vec::new();
         let mut sgs_all: Vec<usize> = Vec::new();
+        // For the fur coat: where each joint of the body ended up (the part with most of its triangles, the slot there, the bone).
+        let coat_places = {
+            let mut on = alloc::vec![alloc::vec![0usize; built_parts.len()]; nj];
+            for (t, tri) in asset.indices.chunks_exact(3).enumerate() {
+                let Some(h) = last_tri_host.get(t).and_then(|&ci| built_parts.iter().position(|b| b.ci == ci)) else { continue };
+                if let Some(o) = on.get_mut(wsorted[tri[0] as usize].1[0] as usize) {
+                    o[h] += 1;
+                }
+            }
+            let list: Vec<(&str, usize, u8, u16, u16, u16)> = (0..nj)
+                .filter_map(|j| {
+                    let h = (0..built_parts.len()).max_by_key(|&h| on[j][h])?;
+                    let c = &cands[built_parts[h].ci];
+                    let slot = *c.map.get(j)?;
+                    let (was, now) = match exact_pals.iter().find(|e| e.0 == c.idx) {
+                        Some(e) => (*e.4.get(slot as usize)?, *e.5.get(slot as usize)?),
+                        None => {
+                            let b = skeleton_bone_index(skel, *model_palette(c.model).get(slot as usize)?)? as u16;
+                            (b, b)
+                        }
+                    };
+                    Some((asset.joint_names.get(j)?.as_str(), on[j].iter().sum(), h as u8, slot, was, now))
+                })
+                .collect();
+            let (places, odd) = crate::fur_coat::places(&list);
+            if !odd.is_empty() {
+                crate::log!("fur coat: parts of one place on two bones:{odd}");
+            }
+            places
+        };
         for b in &built_parts {
             let cand = &cands[b.ci];
             let (vb_len, md_len, md_cpu) = room[b.ci];
@@ -6313,7 +6354,8 @@ impl NativePedMeshSwap {
                 patch.private_entry=Some((at,dst));
                 patch.flex=Flex::new(owner,built,&b.order,asset,&folds,&aim_offsets,&relaxed,&right_grip,&cand.map, &unsafe {SoaTemplate::from_live(cand.gd.vdecl,cand.gd.vb)?});
                 if patch.flex.is_none() && NATIVE_SPRINGS.load(core::sync::atomic::Ordering::Relaxed) {
-                    patch.springs=SpringSim::new(owner,m,built,&b.order,asset,&cand.map,cand.idx).map(SpringSim::heavy_init).map(|x| x.light_init(built)).map(|x| x.sheet_init(built,&b.order,asset,&cand.map));
+                    patch.springs=SpringSim::new(owner,m,built,&b.order,asset,&cand.map,cand.idx).map(SpringSim::heavy_init).map(|x| x.light_init(built)).map(|x| x.sheet_init(built,&b.order,asset,&cand.map))
+                        .map(|x| x.hang_init(built, unsafe { SoaTemplate::from_live(cand.gd.vdecl, cand.gd.vb) }, built.vert_count as usize));
                 }
                 if patch.flex.is_none() {
                     patch.fold=HeadFold::new(owner,built,&b.order,asset,cand.idx);
@@ -6685,6 +6727,7 @@ impl NativePedMeshSwap {
             killed,
             parts,
             remaps,
+            coat_places,
             env_air: envwind_next::Air::default(),
             env_exposure: envwind_next::SensorCache::default(),
             exposure_log_at: [None; 5],
@@ -10487,6 +10530,7 @@ struct SprXf {
 
 #[derive(Clone, Copy)]
 struct SprJoint {
+    src: u16, // its place in the springs file, fingers after them
     wind_step:f32, // per-unit air tip increment for the authenticated semantic kind; 0 = never drive
     parent: i16,
     anchor: u8,
@@ -12695,7 +12739,273 @@ fn spr_pack(q: [u64; 3]) -> u64 {
     (q[0] << 8) | (q[1] & 255) | ((q[1] & 0xff_ff00) << 24) | (q[2] << 48)
 }
 
+/// The points of tail, ears, fingers and other moving parts, which can hang on spare bones the drawing module of the fur
+/// coat poses in the player's own skeleton, in the same job as the hairs on them. Written here they'd be a pose apart from the hairs.
+struct Hang {
+    /// (moving part of the coat, slot of this outfit part, bone it stands for), chosen once the coat has said what it has.
+    slots: Vec<(u16, u16, u16)>,
+    /// Detail levels whose list is the near one, more or less. In another list our whole mesh hangs wrong, not only these parts: not drawn there.
+    here: [bool; 3],
+    /// All points of the stream.
+    all: usize,
+    /// Byte offsets in the vertex stream of the shares and the bone slots of the part's first point, and the size of a slot.
+    w: usize,
+    b: usize,
+    size: usize,
+    /// The part's first point in the stream, and how much further the light's first one lies (MAX = no light).
+    start: u32,
+    light: u32,
+    /// The coat's moving parts these points were made for.
+    list: Vec<u16>,
+    pts: Vec<HangPt>,
+    near: Vec<HangRow>,
+    /// Points at the edge to the legs, by their place in the stream: only their slot changes.
+    edge: Vec<(u32, HangRow)>,
+    /// (slot of the spare bone, slots it takes over)
+    thighs: Vec<(u32, Vec<u16>)>,
+    gate: crate::fur_coat::Gate,
+    /// Whether the slots stand for the pool's bones right now.
+    fit: bool,
+    on: bool,
+    turns: u32,
+    stuck: bool,
+}
+struct HangPt {
+    /// Places in `out`, in the whole stream, and in the light's `out` (MAX = none).
+    k: u32,
+    at: u32,
+    lit: u32,
+    /// Slots and shares of the bones that move it before the part's own.
+    s: Vec<(u32, f32)>,
+    /// Where it lies at rest, with what the face does.
+    pos: u64,
+}
+#[derive(Clone, Copy)]
+struct HangRow {
+    old: ([u32; 4], [u8; 4]),
+    new: ([u32; 4], [u8; 4]),
+}
+impl Hang {
+    /// The slots the mesh in this stream hangs on. None: can't be read.
+    fn used(&self, stream: usize) -> Option<Vec<u16>> {
+        let (n, w, b) = (self.all, stream + self.w, stream + self.b);
+        if !cfg!(test) && (!nm_is_readable(w, n * 4) || !nm_is_readable(b, n * 4 * self.size)) {
+            return None;
+        }
+        let mut on = [false; 1024];
+        for i in 0..n {
+            // SAFETY: checked above.
+            let (s, w) = unsafe { self.row(stream, i as u32) };
+            for k in (0..4).filter(|&k| w[k] > 0) {
+                *on.get_mut(s[k] as usize)? = true;
+            }
+        }
+        Some((0..1024u16).filter(|&k| on[k as usize]).collect())
+    }
+    fn reach(&self, stream: usize, write: bool) -> bool {
+        // the checks write to the game's log, which a test doesn't have
+        let ok = |at: usize, len: usize| cfg!(test) || if write { nm_is_writable(at, len) } else { nm_is_readable(at, len) };
+        let last = self.pts.iter().map(|p| p.at as usize).chain(self.edge.iter().map(|e| e.0 as usize)).max().unwrap_or(0) + 1;
+        ok(stream + self.w, last * 4) && ok(stream + self.b, last * 4 * self.size)
+    }
+    /// # Safety
+    /// `reach` said yes for this stream.
+    unsafe fn row(&self, stream: usize, at: u32) -> ([u32; 4], [u8; 4]) {
+        let (w, b) = (stream + self.w + at as usize * 4, stream + self.b + at as usize * 4 * self.size);
+        (if self.size == 4 { core::ptr::read_unaligned(b as *const [u32; 4]) } else { core::ptr::read_unaligned(b as *const [u8; 4]).map(u32::from) }, core::ptr::read_unaligned(w as *const [u8; 4]))
+    }
+    /// The rows as they are and as they'd be, and the biggest share that had no place. None: they can't be read or written that way.
+    fn rows(&self, stream: usize) -> Option<(Vec<HangRow>, f32)> {
+        if !self.reach(stream, false) {
+            return None;
+        }
+        let mut lost = 0.0f32;
+        let rows = self.pts.iter().map(|p| {
+            // SAFETY: checked above.
+            let old = unsafe { self.row(stream, p.at) };
+            let (b, w, l) = crate::fur_coat::carry_row(core::array::from_fn(|i| (old.0[i], old.1[i])), &p.s)?;
+            let b = crate::fur_coat::on_thigh(b, &self.thighs);
+            lost = lost.max(l);
+            (self.size == 4 || b.iter().all(|&x| x < 256)).then(|| HangRow { old, new: (b, quantize_weights_u8(w)) })
+        }).collect::<Option<Vec<_>>>()?;
+        Some((rows, lost))
+    }
+    fn put(&self, stream: usize, new: bool) -> bool {
+        if self.near.len() != self.pts.len() || !self.reach(stream, true) {
+            return false;
+        }
+        // SAFETY: inside our own vertex stream, checked above.
+        unsafe {
+            let rows = || self.pts.iter().map(|p| p.at).zip(&self.near).chain(self.edge.iter().map(|e| (e.0, &e.1)));
+            if !rows().all(|(at, r)| self.row(stream, at) == if new { r.old } else { r.new }) {
+                return false;
+            }
+            for (at, r) in rows() {
+                let (b, w) = if new { r.new } else { r.old };
+                let to = stream + self.b + at as usize * 4 * self.size;
+                if self.size == 4 { core::ptr::write_unaligned(to as *mut [u32; 4], b) } else { core::ptr::write_unaligned(to as *mut [u8; 4], b.map(|x| x as u8)) }
+                core::ptr::write_unaligned((stream + self.w + at as usize * 4) as *mut [u8; 4], w);
+            }
+        }
+        true
+    }
+}
+
+impl SpringSim {
+    /// `t`: how the part's stream is laid out, `all`: its points.
+    fn hang_init(mut self, b: &BuiltSoaVb, t: Option<SoaTemplate>, all: usize) -> Self {
+        let Some(t) = t else { return self };
+        let (cw, cb) = (b.channel_offsets[16] as usize, b.channel_offsets[20] as usize);
+        let size = match (t.formats[20], t.strides[20]) { (3, 16) => 4usize, (_, 4) => 1, _ => 0 };
+        if size == 0 || cw < 128 || cb < 128 || t.strides[16] != 4 {
+            crate::log!("fur coat: comp[{}] keeps its moving parts as they are (slot format {}/{} bytes)", self.comp, t.formats[20], t.strides[20]);
+            return self;
+        }
+        // the light's `out` starts this many points after the stream's first
+        let light = self.light.as_ref().and_then(|l| (0..3).find(|&c| l.at[c] != 0 && b.frames[c] != 0).map(|c| ((l.at[c] - b.frames[c] as usize) / 4) as u32)).unwrap_or(u32::MAX);
+        let start = ((self.off - b.channel_offsets[0] as usize) / 8) as u32;
+        self.hang = Some(Hang { slots: Vec::new(), here: [true; 3], all, w: cw, b: cb, size, start, light, list: Vec::new(), pts: Vec::new(), near: Vec::new(), edge: Vec::new(), thighs: Vec::new(), gate: Default::default(), fit: false, on: false, turns: 0, stuck: false });
+        self
+    }
+    /// The coat's moving parts that move points of this outfit part, the ones with the most points first.
+    fn hang_parts(&self, list: &[u16]) -> Vec<u16> {
+        let mut n = alloc::vec![0usize; list.len()];
+        for v in &self.verts {
+            for x in (0..4).filter(|&x| v.j[x] != 255 && v.w[x] > 0.0) {
+                if let Some(k) = list.iter().position(|&l| l == self.joints[v.j[x] as usize].src) {
+                    n[k] += 1;
+                }
+            }
+        }
+        let mut o: Vec<u16> = (0..list.len() as u16).filter(|&k| n[k as usize] > 0).collect();
+        o.sort_by_key(|&k| core::cmp::Reverse(n[k as usize]));
+        o
+    }
+    /// Finds the points, once `slots` are chosen.
+    fn hang_points(&mut self, h: &mut Hang, list: &[u16]) {
+        h.list = list.to_vec();
+        h.pts.clear();
+        h.near.clear();
+        let mut on = alloc::vec![u32::MAX; self.rest.len()];
+        for (i, v) in self.verts.iter().enumerate() {
+            on[v.k as usize] = i as u32;
+        }
+        let mut taken = alloc::vec![false; self.rest.len()];
+        for p in self.cloth.iter().flat_map(|c| &c.pts) {
+            taken[p.k as usize] = true;
+        }
+        let slot = |j: u8| list.iter().position(|&l| l == self.joints[j as usize].src).and_then(|k| h.slots.iter().find(|s| s.0 as usize == k)).map(|s| s.1 as u32);
+        let (mut left, mut lit_n) = (0usize, 0usize);
+        for (i, v) in self.verts.iter().enumerate() {
+            if on[v.k as usize] != i as u32 || taken[v.k as usize] {
+                continue;
+            }
+            let (mut s, mut other): (Vec<(u32, f32)>, f32) = (Vec::new(), 0.0);
+            for n in (0..4).filter(|&n| v.j[n] != 255 && v.w[n] > 0.0) {
+                match slot(v.j[n]) { Some(x) => s.push((x, v.w[n])), None => other += v.w[n] }
+            }
+            // moved by something the coat doesn't know: written as before
+            if s.is_empty() || other > 0.02 {
+                left += 1;
+                continue;
+            }
+            let at = h.start + v.k;
+            let lit = at.checked_sub(h.light).filter(|&x| self.light.as_ref().is_some_and(|l| (x as usize) < l.rest.len())).unwrap_or(u32::MAX);
+            lit_n += (lit != u32::MAX) as usize;
+            h.pts.push(HangPt { k: v.k, at, lit, s, pos: self.rest[v.k as usize] });
+        }
+        let all = h.pts.len();
+        match if all > 0 { h.rows(self.cpu) } else { None } {
+            Some((r, lost)) => {
+                h.near = r;
+                let mine: Vec<u32> = h.pts.iter().map(|p| p.at).collect();
+                let mut inside = alloc::vec![false; h.all];
+                mine.iter().for_each(|&a| inside[a as usize] = true);
+                h.edge = if h.thighs.is_empty() || h.used(self.cpu).is_none() { Vec::new() } else {
+                    (0..h.all as u32).filter(|&a| !inside[a as usize]).filter_map(|a| {
+                        // SAFETY: `used` said it can be read.
+                        let old = unsafe { h.row(self.cpu, a) };
+                        let b = crate::fur_coat::on_thigh(old.0, &h.thighs);
+                        (b != old.0).then_some((a, HangRow { old, new: (b, old.1) }))
+                    }).collect()
+                };
+                crate::log!("fur coat: comp[{}] {} points at the edge to the legs follow the legs' bones", self.comp, h.edge.len());
+                crate::log!("fur coat: comp[{}] {all} points of moving parts can hang on {} of the player's bones ({lit_n} with light, {left} stay, biggest share without a place {lost:.3})", self.comp, h.slots.len());
+            }
+            None => {
+                h.pts.clear();
+                crate::log!("fur coat: comp[{}] {all} points of moving parts can't hang on the player's bones, {left} others", self.comp);
+            }
+        }
+    }
+    /// Hangs them on their bones, or takes them off again. Called right before the points are written.
+    fn hang_turn(&mut self) -> bool {
+        let able = self.fold.is_empty();
+        let Some(mut h) = self.hang.take() else { return false };
+        let want = h.gate.look(self.coat_carried, able && h.fit && !h.pts.is_empty());
+        let change = want != h.on && !h.stuck;
+        if change {
+            let mine = rd_chk::<usize>(self.owner + nm::SGA_BUF_CPU_PTR) == Some(self.cpu) && rd_chk::<usize>(self.owner + nm::SGA_BUF_GPU_ADDR) == Some(self.gpu);
+            if !mine || !h.put(self.cpu, want) {
+                crate::log!("fur coat: comp[{}] the points of moving parts are not as expected, left alone from now on (on={})", self.comp, h.on);
+                h.stuck = true;
+                self.hang = Some(h);
+                return false;
+            }
+            h.on = want;
+            h.turns += 1;
+            if h.turns <= 40 {
+                crate::log!("fur coat: comp[{}] moving parts {} the player's bones (change {})", self.comp, if want { "on" } else { "off" }, h.turns);
+            }
+        }
+        self.hang = Some(h);
+        change
+    }
+}
+
+#[cfg(test)]
+mod hang_tests {
+    use super::*;
+    #[test]
+    fn points_change_over_on_a_copy_and_back() {
+        for size in [4usize, 1] {
+            // 40 points: shares at 256, slots at 1024, everything else 0xAB
+            let mut m = alloc::vec![0xABu8; 4096];
+            for i in 0..40 {
+                m[256 + 4 * i..260 + 4 * i].copy_from_slice(&[200, 55, 0, 0]);
+                for (k, s) in [185u32, 25, 185, 185].into_iter().enumerate() {
+                    m[1024 + (4 * i + k) * size..1024 + (4 * i + k + 1) * size].copy_from_slice(&s.to_le_bytes()[..size]);
+                }
+            }
+            let before = m.clone();
+            let at = m.as_mut_ptr() as usize;
+            let mut h = Hang { slots: alloc::vec![(0, 8, 0), (1, 33, 0)], here: [true; 3], all: 40, w: 256, b: 1024, size, start: 0, light: u32::MAX, list: Vec::new(), near: Vec::new(), edge: Vec::new(), thighs: Vec::new(), gate: Default::default(), fit: true, on: false, turns: 0, stuck: false,
+                pts: [3u32, 7, 39].map(|k| HangPt { k, at: k, lit: u32::MAX, s: alloc::vec![(8, 0.5), (33, 0.1)], pos: 0 }).into() };
+            assert_eq!(h.used(at).unwrap(), [25, 185]);
+            h.near = h.rows(at).unwrap().0;
+            h.edge = alloc::vec![(20, HangRow { old: ([185, 25, 185, 185], [200, 55, 0, 0]), new: ([185, 9, 185, 185], [200, 55, 0, 0]) })];
+            assert!(!h.put(at, false)); // it isn't on yet
+            assert!(h.put(at, true) && !h.put(at, true));
+            assert_eq!(unsafe { h.row(at, 20) }, ([185, 9, 185, 185], [200, 55, 0, 0]));
+            let (b, w) = unsafe { h.row(at, 7) };
+            assert_eq!(b, [8, 185, 33, 25]);
+            assert_eq!(w.iter().map(|&x| x as u32).sum::<u32>(), 255);
+            assert!((w[0] as i32 - 128).abs() <= 1 && (w[1] as i32 - 80).abs() <= 1 && (w[2] as i32 - 26).abs() <= 1, "{w:?}");
+            let now = core::hint::black_box(&m).clone();
+            assert!((0..4096).filter(|&i| now[i] != before[i]).all(|i| [3usize, 7, 20, 39].iter().any(|k| (256 + 4 * k..260 + 4 * k).contains(&i) || (1024 + 4 * k * size..1024 + 4 * (k + 1) * size).contains(&i))));
+            assert!(h.put(at, false));
+            assert_eq!(core::hint::black_box(&m), &before);
+            m[256 + 28] = 9; // someone else changed a point: hands off, all of them
+            let was = m.clone();
+            assert!(!h.put(m.as_mut_ptr() as usize, true));
+            assert_eq!(m, was);
+        }
+    }
+}
+
 struct SpringSim {
+    hang: Option<Hang>,
+    coat_carried: u64, // when the drawing module last posed those bones
     wind_air:Option<[f32;3]>,wind_eligible:bool,
     owner: usize,
     cpu: usize,
@@ -12739,6 +13049,8 @@ struct SpringSim {
     loc: Vec<[f32; 3]>,
     loc_prev: Vec<[f32; 3]>,
     xf: Vec<SprXf>,
+    coat_w: Option<[f32; FACE_N]>, // the shares of face and breathing in the drawn points
+    coat_g: Vec<SprXf>, // the turns the drawn points were made with (empty = at rest)
     acc: f32,
     last: u64,
     live: bool,
@@ -13084,6 +13396,7 @@ impl SpringSim {
             let elastic=heavy[i].map_or(stiff,|h|spr_len(h.pull)+h.grav.abs());
             let wind_step=envwind_next::joint_step(fk[i],len,elastic,heavy[i].is_some(),!wind_locked[i]&&!unsafe_chain[i],SPR_STEP)*envwind_next::chain_gain(wind_depth[i]);
             joints.push(SprJoint {
+                src: i as u16,
                 wind_step,
                 parent: if parent < 0 { -1 } else { jmap[parent as usize] as i16 },
                 anchor,
@@ -13255,6 +13568,10 @@ impl SpringSim {
             loc: alloc::vec![[0.0; 3]; nj_],
             loc_prev: alloc::vec![[0.0; 3]; nj_],
             xf: alloc::vec![SprXf { m: [[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]], t: [0.0; 3] }; nj_],
+            coat_w: None,
+            coat_g: Vec::new(),
+            hang: None,
+            coat_carried: 0,
             acc: 0.0,
             last: 0,
             live: false,
@@ -13288,12 +13605,20 @@ impl SpringSim {
     }
 
     /// Writes the turned normals into the stream at `cpu`.
-    fn light_write(&self, cpu: usize) {
+    fn light_write(&self, cpu: usize, hung: bool) {
         let Some(l) = &self.light else { return };
+        let turned = self.hang.as_ref().filter(|_| hung).map(|h| {
+            let mut o = l.out.clone();
+            for p in h.pts.iter().filter(|p| p.lit != u32::MAX) {
+                o[p.lit as usize] = l.rest[p.lit as usize];
+            }
+            o
+        });
+        let words = turned.as_ref().unwrap_or(&l.out);
         for &o in l.at.iter().filter(|&&o| o != 0) {
             if nm_is_writable(cpu + o, l.out.len() * 4) {
                 // SAFETY: inside our own vertex stream, whose layout `light_init` checked.
-                unsafe { core::ptr::copy_nonoverlapping(l.out.as_ptr() as *const u8, (cpu + o) as *mut u8, l.out.len() * 4) };
+                unsafe { core::ptr::copy_nonoverlapping(words.as_ptr() as *const u8, (cpu + o) as *mut u8, l.out.len() * 4) };
             }
         }
     }
@@ -13757,6 +14082,8 @@ impl SpringSim {
     /// Moves every spring vertex by its joints' swing, relative to their anchors, into `out`.
     fn output(&mut self, anchors: &[SprXf], now: u64, skel: usize) -> bool {
         let g = self.rel(anchors);
+        self.coat_g.clone_from(&g);
+        self.coat_w = None;
         self.out.copy_from_slice(&self.rest);
         let max_q = [16_777_215i64, 16_777_215, 65_535];
         if self.rows.rows.is_empty() {
@@ -13782,6 +14109,10 @@ impl SpringSim {
             }
             c.gear.got = cloth;
         }
+        let moved: Vec<u64> = match self.hang.as_ref() {
+            Some(h) => h.pts.iter().map(|p| core::mem::replace(&mut self.out[p.k as usize], self.rest[p.k as usize])).collect(),
+            None => Vec::new(),
+        };
         let bw = f32::from_bits(BLINK_W.load(core::sync::atomic::Ordering::Relaxed));
         if bw > 0.0 {
             for &(k, dq) in &self.blink {
@@ -13799,11 +14130,28 @@ impl SpringSim {
             let mut weights = FACE_W.lock().0;
             weights[BREATH_CH] = breath_share(now, skel);
             face_add(&weights, &self.face_v, &self.face_r, &mut self.out);
+            self.coat_w = Some(weights);
+        }
+        if let Some(h) = self.hang.as_mut() {
+            for (p, &m) in h.pts.iter_mut().zip(&moved) {
+                let o = &mut self.out[p.k as usize];
+                p.pos = *o;
+                let (now, was, m) = (spr_unpack(*o), spr_unpack(self.rest[p.k as usize]), spr_unpack(m));
+                *o = spr_pack(core::array::from_fn(|i| (m[i] as i64 + now[i] as i64 - was[i] as i64).clamp(0, max_q[i]) as u64));
+            }
         }
         true
     }
 
     fn write(&self) -> bool {
+        // the near copy's points that hang on bones of their own lie at rest; the far copy has them moved
+        let near = self.hang.as_ref().filter(|h| h.on).map(|h| {
+            let mut o = self.out.clone();
+            for p in &h.pts {
+                o[p.k as usize] = p.pos;
+            }
+            o
+        });
         let len = self.out.len() * 8;
         if rd_chk::<usize>(self.owner + nm::SGA_BUF_CPU_PTR) != Some(self.cpu)
             || rd_chk::<usize>(self.owner + nm::SGA_BUF_GPU_ADDR) != Some(self.gpu)
@@ -13812,7 +14160,7 @@ impl SpringSim {
             return false;
         }
         let folded = (!self.fold.is_empty()).then(|| {
-            let mut o = self.out.clone();
+            let mut o = near.clone().unwrap_or_else(|| self.out.clone());
             for &k in &self.fold {
                 if let Some(x) = o.get_mut(k as usize) {
                     *x = self.fold_to;
@@ -13821,9 +14169,9 @@ impl SpringSim {
             o
         });
         unsafe {
-            core::ptr::copy_nonoverlapping(folded.as_ref().unwrap_or(&self.out).as_ptr() as *const u8, (self.cpu + self.off) as *mut u8, len);
+            core::ptr::copy_nonoverlapping(folded.as_ref().or(near.as_ref()).unwrap_or(&self.out).as_ptr() as *const u8, (self.cpu + self.off) as *mut u8, len);
         }
-        self.light_write(self.cpu);
+        self.light_write(self.cpu, near.is_some());
         let (o, cpu, gpu) = self.mirror;
         if o != 0
             && rd_chk::<usize>(o + nm::SGA_BUF_CPU_PTR) == Some(cpu)
@@ -13832,7 +14180,7 @@ impl SpringSim {
         {
             // SAFETY: the far copy is as long as the near one and laid out the same; checked above.
             unsafe { core::ptr::copy_nonoverlapping(self.out.as_ptr() as *const u8, (cpu + self.off) as *mut u8, len) };
-            self.light_write(cpu);
+            self.light_write(cpu, false);
         }
         let _ = gpu_refresh(self.gpu + self.off, len);
         true
@@ -13843,7 +14191,12 @@ impl SpringSim {
         let far = SPRINGS_FAR.load(Relaxed);
         if !NATIVE_SPRINGS.load(Relaxed) || far {
             if !self.idle {
+                self.coat_g.clear();
+                self.coat_w = None;
                 self.out.copy_from_slice(&self.rest);
+                for p in self.hang.iter_mut().flat_map(|h| &mut h.pts) {
+                    p.pos = self.rest[p.k as usize];
+                }
                 if let Some(l) = self.light.as_mut() {
                     l.out.copy_from_slice(&l.rest);
                 }
@@ -13856,6 +14209,9 @@ impl SpringSim {
                 } else {
                     crate::log!("springs comp[{}]: switched off, rest pose written={ok}", self.comp);
                 }
+            }
+            if self.hang_turn() {
+                let _ = self.write();
             }
             return;
         }
@@ -13964,6 +14320,8 @@ impl SpringSim {
         self.cloth_do(2, &now_xf, alpha);
         if !self.output(&now_xf,now,skel) {
             self.live = false;
+            self.coat_g.clear();
+            self.coat_w = None;
             self.out.copy_from_slice(&self.rest);
             if let Some(l) = self.light.as_mut() {
                 l.out.copy_from_slice(&l.rest);
@@ -13972,6 +14330,7 @@ impl SpringSim {
             crate::log!("springs comp[{}]: a vertex moved too far, back to rest", self.comp);
             return;
         }
+        self.hang_turn();
         let _ = self.write();
         self.frames += 1;
         self.steps += n;
@@ -14030,6 +14389,117 @@ impl NativePedMeshSwap {
                 sp.wind_air=if sp.wind_eligible{wind_force}else{None};
                 sp.step(skel, &view, &e, now);
             }
+        }
+        self.coat_skin(ped, skel);
+    }
+
+    /// Tells the fur coat what this body's skin does. Only while a coat of this very wearer asks for it.
+    fn coat_skin(&mut self, ped: &Ped<'_>, skel: usize) {
+        let source = ped.entity().live().unwrap_or(0);
+        let Some(who) = ped.model().ok().and_then(|m| crate::fur_coat::person_of(m.hash() as u64)) else { return };
+        let pending = self.parts.iter().filter_map(|p| p.springs.as_ref()?.hang.as_ref()).any(|h| h.list.is_empty());
+        let mut looked: (Vec<bool>, Vec<[Vec<u16>; 3]>) = Default::default();
+        let seen = core::cell::RefCell::new(&mut looked);
+        let legs = core::cell::Cell::new(None);
+        let reply = crate::fur_coat::publish_skin(
+            who,
+            source,
+            skel,
+            || {
+                // these are two bytes each and may start anywhere; `rd_chk` wants multiples of four
+                let word = |a: usize| (a > 0x1_0000 && nm_is_readable(a, 2)).then(|| unsafe { rd::<u16>(a) });
+                render_data_ptrs(ped_draw_handler(ped)).into_iter().find_map(|r| {
+                    let (starts, table, bones) = (rd_chk::<usize>(r + 0xa0)?, rd_chk::<usize>(r + 0xa8)?, rd_chk::<usize>(r + 0xb0)?);
+                    let (cards, n) = (rd_chk::<usize>(table + 0x18)?, rd_chk::<u32>(r + 0xb8)? as usize);
+                    let (card, bone) = (|i: usize| word(cards + 2 * i), |i: usize| if i < n && n <= 4096 { word(bones + 2 * i) } else { None });
+                    let got = crate::fur_coat::skin_roles(&self.coat_places, |h| self.hosts.get(h).and_then(|&part| word(starts + 8 * part)).map(|x| x as usize), card, bone)?;
+                    // the near list of each part, and the two further ones where the near copy is drawn there too
+                    let at = |part: usize, d: usize| word(starts + 8 * part + 2 * d).map(|x| x as usize);
+                    let mut s = seen.borrow_mut();
+                    legs.set(Some(got));
+                    s.0 = self.hosts.iter().zip(&self.parts).map(|(&part, p)| {
+                        p.springs.as_ref().and_then(|s| Some((s.hang.as_ref()?, s.mirror.0 != 0))).is_some_and(|(h, far)| {
+                            (0..if far { 1 } else { 3 }).filter(|&d| h.here[d]).all(|d| crate::fur_coat::hang_fits(&h.slots, at(part, d), card, bone))
+                        })
+                    }).collect();
+                    if pending {
+                        s.1 = self.hosts.iter().zip(&self.parts).map(|(&part, p)| {
+                            let len = model_palette(p.model).len();
+                            core::array::from_fn(|d| at(part, d).map_or(Vec::new(), |a| (0..len).map(|k| card(a + k).and_then(|c| bone(c as usize)).unwrap_or(u16::MAX)).collect()))
+                        }).collect();
+                    }
+                    Some(got)
+                })
+            },
+            |wants| {
+                let mut v: Vec<(u16, [f32; 12])> = Vec::new();
+                for sp in self.parts.iter().filter_map(|p| p.springs.as_ref()) {
+                    for (j, g) in sp.joints.iter().zip(&sp.coat_g) {
+                        if wants.contains(&j.src) && !v.iter().any(|x| x.0 == j.src) {
+                            let (m, t) = (&g.m, &g.t);
+                            v.push((j.src, [m[0][0], m[0][1], m[0][2], t[0], m[1][0], m[1][1], m[1][2], t[1], m[2][0], m[2][1], m[2][2], t[2]]));
+                        }
+                    }
+                }
+                v
+            },
+            || self.parts.iter().filter_map(|p| p.springs.as_ref()).find_map(|s| s.coat_w),
+            |list| {
+                let fit = seen.borrow();
+                let hs = || self.parts.iter().enumerate().filter_map(|(k, p)| Some((k, p.springs.as_ref()?.hang.as_ref()?)));
+                let hung = hs().filter(|(k, h)| fit.0.get(*k) == Some(&true) && !h.pts.is_empty() && h.list == list).flat_map(|(_, h)| h.slots.iter().copied()).collect();
+                (hung, hs().any(|(_, h)| h.on))
+            },
+        );
+        let (fit, lists) = looked;
+        if pending && !reply.list.is_empty() && lists.len() == self.parts.len() && lists.iter().all(|l| !l[0].is_empty()) {
+            // bones something of the avatar hangs on, near or far
+            let mut avoid: Vec<u16> = Vec::new();
+            for (p, l) in self.parts.iter().zip(&lists) {
+                let used = p.springs.as_ref().and_then(|s| {
+                    let h = s.hang.as_ref()?;
+                    let mut u = h.used(s.cpu)?;
+                    if s.mirror.0 != 0 {
+                        u.extend(h.used(s.mirror.1)?);
+                    }
+                    Some(u)
+                });
+                for l in l {
+                    match &used {
+                        Some(u) => avoid.extend(u.iter().filter_map(|&k| l.get(k as usize))),
+                        None => avoid.extend(l),
+                    }
+                }
+            }
+            for (p, l) in self.parts.iter_mut().zip(&lists) {
+                let Some(sp) = p.springs.as_mut() else { continue };
+                let Some(mut h) = sp.hang.take() else { continue };
+                if h.list.is_empty() {
+                    let mut parts = sp.hang_parts(&reply.list);
+                    let n = reply.list.len() as u16;
+                    let thighs = match (legs.get(), h.used(sp.cpu)) {
+                        (Some(r), Some(u)) if n as usize + 2 <= crate::fur_coat::EXTRAS => crate::fur_coat::other_thighs(crate::fur_coat::person_at(who), &l[0], &u, &r),
+                        _ => Vec::new(),
+                    };
+                    parts.splice(0..0, thighs.iter().map(|t| n + t.0));
+                    h.here = core::array::from_fn(|d| 2 * l[d].iter().zip(&l[0]).filter(|x| x.0 == x.1).count() > l[0].len());
+                    h.slots = crate::fur_coat::own_slots(crate::fur_coat::person_at(who), &parts, &l[0], &mut avoid);
+                    h.thighs = thighs.into_iter().filter_map(|t| Some((h.slots.iter().find(|s| s.0 == n + t.0)?.1 as u32, t.1))).collect();
+                    crate::log!("fur coat: comp[{}] {} of {} moving parts get a bone, detail levels {:?}: {:?}", sp.comp, h.slots.len(), parts.len(), h.here, h.slots);
+                    sp.hang_points(&mut h, &reply.list);
+                }
+                sp.hang = Some(h);
+            }
+        }
+        for (k, sp) in self.parts.iter_mut().enumerate().filter_map(|(k, p)| Some((k, p.springs.as_mut()?))) {
+            sp.coat_carried = reply.carried;
+            let Some(mut h) = sp.hang.take() else { continue };
+            let f = fit.get(k).copied().unwrap_or(false) && h.list == reply.list;
+            if f != h.fit && !reply.list.is_empty() {
+                crate::log!("fur coat: comp[{}] bone list {} for moving parts", sp.comp, if f { "right" } else { "not right" });
+            }
+            h.fit = f;
+            sp.hang = Some(h);
         }
     }
 }
@@ -17098,6 +17568,27 @@ fn roll_slot(orig: &[u32], pal: &[u32], used: &[u16], parents: &[Option<usize>],
     }
     hit
 }
+/// The far copy's slot for the turning bone that near slot `k` holds: the same slot, or the one the far list has that bone in. None: the forearm's.
+fn far_roll(k: usize, orig: &[u32], pal: &[u32], far: &[u32]) -> Option<usize> {
+    let bone = *orig.get(k)?;
+    let free = |q: usize| pal.get(q) == orig.get(q);
+    if far.get(k) == Some(&bone) && free(k) {
+        return Some(k);
+    }
+    (0..far.len().min(orig.len())).find(|&q| far[q] == bone && free(q))
+}
+#[cfg(test)]
+mod far_roll_tests {
+    #[test]
+    fn the_far_copy_turns_on_the_same_bone_or_not_at_all() {
+        let near = [10u32, 11, 12, 13, 14];
+        assert_eq!(super::far_roll(2, &near, &near, &[10, 11, 12, 13]), Some(2));
+        assert_eq!(super::far_roll(3, &near, &near, &[10, 11, 13, 14]), Some(2));
+        assert_eq!(super::far_roll(4, &near, &near, &[10, 11, 12, 13]), None);
+        assert_eq!(super::far_roll(2, &near, &[10, 11, 99, 13, 14], &near), None);
+        assert_eq!(super::far_roll(2, &near, &near, &[]), None);
+    }
+}
 // twist end
 
 /// 12-28: helper bones on the pelvis that keep their size however far the legs bend (bone, its parent): Lucia's and Jason's.
@@ -17670,7 +18161,7 @@ fn gl_ok(p: usize) -> bool {
 }
 
 fn gl_rd<T: Copy>(p: usize) -> Option<T> {
-    (gl_ok(p) && crate::native_vehicle::is_readable(p, core::mem::size_of::<T>())).then(|| unsafe { core::ptr::read_unaligned(p as *const T) })
+    (gl_ok(p) && (cfg!(test) || crate::native_vehicle::is_readable(p, core::mem::size_of::<T>()))).then(|| unsafe { core::ptr::read_unaligned(p as *const T) })
 }
 
 /// The same through the mod's region cache, for game data that stays put (shader entries, templates, views).
@@ -17679,7 +18170,7 @@ fn gl_rdc<T: Copy>(p: usize) -> Option<T> {
 }
 
 fn gl_writable(p: usize, len: usize) -> bool {
-    gl_ok(p) && (nm_is_writable(p, len) || crate::native_vehicle::is_writable(p, len))
+    gl_ok(p) && (cfg!(test) || nm_is_writable(p, len) || crate::native_vehicle::is_writable(p, len))
 }
 
 /// (name, slot, type) of every variable of a shader entry.
@@ -17747,6 +18238,14 @@ fn glow_texture(g: &Game<'_>, key: &str) -> Result<Option<usize>, ()> {
             g.create_texture("viper_glow_spec2", 4, 4, &[0u8, 0, 127, 255].repeat(16)).ok()
         } else if key == "white" {
             g.create_texture("viper_glow_white", 4, 4, &[255u8; 64]).ok()
+        } else if key.ends_with(COAT_MAP) {
+            // one colour per tile: smaller copies would let a tile's glow run into the dark one beside it
+            use core::sync::atomic::Ordering::Relaxed;
+            let mips = crate::textures::DDS_MIPS.swap(false, Relaxed);
+            let t = tex_from_file(g, "viper_glow_coat", key, false);
+            crate::textures::DDS_MIPS.store(mips, Relaxed);
+            crate::log!("fur coat glow: map {} from {key}", if t.is_some() { "made" } else { "NOT usable" });
+            t
         } else if let Some(p) = key.strip_suffix(".tex").and_then(|s| dds_at(alloc::format!("{s}.dds"))) {
             crate::log!("glow: emission map from {p}");
             g.create_dds(&alloc::format!("viper_glow_map{}", st.len()), &p).ok()
@@ -17785,6 +18284,200 @@ fn checked_owned_texture_view(g:&Game<'_>,t:RuntimeTexture)->Result<Option<(usiz
     Ok(Some((p,view)))
 }
 
+/// the skin material that fills in for inputs the coat's own lacks. 0 = none.
+static GLOW_ALT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// The view material `mat` has for texture `name`, 0 = none.
+fn texture_view_of(mat: usize, name: u32) -> usize {
+    let (Some(e), Some(data)) = (gl_rd::<usize>(mat).and_then(gl_rd::<usize>), gl_rd::<usize>(mat + nm::SHADER_DATA)) else { return 0 };
+    gl_vars(e).iter().find(|v| v.2 == VAR_TYPE_TEXTURE && v.0 == name).map_or(0, |v| instance_get_texture_view(data, v.1))
+}
+
+// coat-glow begin
+/// The coat's own glow map: `<model>_coat_e.tex`.
+const COAT_MAP: &str = "_coat_e.tex";
+struct CoatGlow {
+    gl: Glow,
+    sgs: Vec<usize>,
+    /// The picture each material was made with. The game may give the coat another one while it loads.
+    pics: Vec<usize>,
+    again: u32,
+    waited: u32,
+}
+static COAT_GLOW: viper_rt::sys::Mutex<Option<CoatGlow>> = viper_rt::sys::Mutex::new(None);
+
+fn coat_map_path(glow: &str) -> Option<String> {
+    glow.strip_suffix("_e.tex").map(|s| alloc::format!("{s}{COAT_MAP}"))
+}
+
+/// One small step at a time, only while the coat was just seen alive. `near` and `far` are the shader groups its three
+/// detail levels are drawn with, `dh` its draw handler. The coat glows when the skin does, with the same strength.
+pub fn coat_glow_step(g: &Game<'_>, dh: usize, near: &[usize], far: &[usize], swap: &NativePedMeshSwap) {
+    use core::sync::atomic::Ordering::Relaxed;
+    let skin = swap.glow.as_ref().filter(|x| x.stage == 4);
+    let want = skin.map_or(0, |x| x.shown).min(GLOW_STEPS.len() as u32 + 1);
+    if want as usize > GLOW_STEPS.len() || near.is_empty() {
+        return;
+    }
+    let mut st = COAT_GLOW.lock();
+    let all: Vec<usize> = near.iter().chain(far).copied().collect();
+    if st.as_ref().is_none_or(|c| c.sgs != all) {
+        if want == 0 {
+            return;
+        }
+        // Another coat: the old one's places are left alone, the game may have freed them.
+        crate::log!("fur coat glow: a coat with {} near and {} far materials", near.len(), far.len());
+        *st = Some(CoatGlow {
+            gl: Glow { stage: 2, img: (0, 0), wins: Vec::new(), wi: 0, pos: 0, mats: Vec::new(), sgs: Vec::new(), past: Vec::new(), shown: 0, seen: 0, retry: 0, no: Default::default(), cost: (0, 0, 0), list: (0, 0) },
+            sgs: all,
+            pics: Vec::new(),
+            again: 0,
+            waited: 0,
+        });
+    }
+    let Some(c) = st.as_mut() else { return };
+    if c.gl.stage == 9 {
+        return;
+    }
+    let Some(path) = coat_map_path(&swap.glow_path) else { return };
+    let (map, spec2) = match (glow_texture(g, &path), glow_texture(g, "")) {
+        (Ok(Some(a)), Ok(Some(b))) => (a, b),
+        (Err(()), _) | (_, Err(())) => {
+            crate::log!("fur coat glow: OFF, a picture is not usable");
+            c.gl.stage = 9;
+            return;
+        }
+        _ => return, // still loading
+    };
+    if c.gl.stage == 2 {
+        c.gl.build(near, far);
+        crate::log!("fur coat glow: {} materials to do (stage {})", c.gl.mats.len(), c.gl.stage);
+        return;
+    }
+    let pics: Vec<usize> = c.gl.mats.iter().map(|m| texture_view_of(m.old, GL_DIFFUSE)).collect();
+    if want != 0 && pics.contains(&0) {
+        c.waited += 1;
+        if c.waited == 50 {
+            crate::log!("fur coat glow: the coat's picture is not there yet: {pics:x?}");
+        }
+        return;
+    }
+    if want != 0 && c.pics != pics {
+        if !c.pics.is_empty() {
+            c.again += 1;
+            crate::log!("fur coat glow: the coat got another picture ({}. time)", c.again);
+            c.gl.show(0);
+            if c.again > 8 {
+                c.gl.stage = 9;
+                return;
+            }
+        }
+        for m in &mut c.gl.mats {
+            m.new = [0; GLOW_STEPS.len()];
+        }
+        c.pics = pics;
+    }
+    if want != 0 && c.gl.mats.iter().any(|m| m.new[want as usize - 1] == 0) {
+        let alt = skin.and_then(|x| x.mats.iter().find(|m| !m.far)).map_or(0, |m| m.old);
+        GLOW_ALT.store(alt, Relaxed);
+        let made = c.gl.fill(want as usize - 1, map, map, spec2);
+        GLOW_ALT.store(0, Relaxed);
+        if made.is_none() {
+            crate::log!("fur coat glow: OFF, its material could not be made");
+            c.gl.show(0);
+            c.gl.stage = 9;
+        }
+        return;
+    }
+    if c.gl.shown != want {
+        let n = c.gl.show(want);
+        crate::log!("fur coat glow: {} on {n} of {} materials", glow_name(want), c.gl.mats.len());
+    }
+    // As for the skin: a material's group must be on the character's ray tracing list, or the rays miss the coat.
+    if want == 0 || !NATIVE_GLOW_LIST.load(Relaxed) || !plausible(dh) {
+        return;
+    }
+    let skins: Vec<usize> = c.gl.mats.iter().map(|m| m.old).collect();
+    let worn: Vec<usize> = c.gl.mats.iter().map(|m| m.new[want as usize - 1]).zip(&c.gl.mats).filter(|(p, m)| *p != 0 && rd_chk::<usize>(m.slot) == Some(*p)).map(|x| x.0).collect();
+    let Some((list, miss)) = glow_unmarked(dh, &skins, &worn) else { return };
+    for &k in &miss {
+        let at = list + k as usize / 32 * 4;
+        if gl_writable(at, 4) {
+            // SAFETY: a live u32 of the list, checked above, as in `glow_list`.
+            unsafe { core::sync::atomic::AtomicU32::from_ptr(at as *mut u32) }.fetch_or(1 << (k % 32), Relaxed);
+        }
+    }
+    if !miss.is_empty() {
+        c.gl.list.1 += 1;
+        if c.gl.list.1 <= 10 {
+            crate::log!("fur coat glow: group {miss:?} put on the coat's ray tracing list ({}. time)", c.gl.list.1);
+        }
+    }
+}
+
+/// The coat as it is right now: its draw handler and the shader groups of its near and far detail. None unless the
+/// drawing module still shows this very copy, it belongs to the player and is another character than them.
+pub fn coat_groups(g: &Game<'_>, item: u32, (handle, owner, address): ([u64; 2], usize, usize)) -> Option<(usize, Vec<usize>, Vec<usize>)> {
+    use viper_rt::layout::game::ped_outfit as po;
+    let player = g.player().ok()?;
+    if owner != player.entity().address() || address == owner {
+        return None;
+    }
+    let child = g.entity_from_handle(crate::ScriptHandle(handle)).ok()?.as_ped()?;
+    if !child.entity().is_alive() || child.entity().address() != address {
+        return None;
+    }
+    let dh = ped_draw_handler(&child);
+    if !plausible(dh) || dh == ped_draw_handler(&player) {
+        return None;
+    }
+    let (mut near, mut far) = (Vec::new(), Vec::new());
+    for r in render_data_ptrs(dh) {
+        let n = (rd_chk::<u32>(r + nm::RD_COMP_COUNT)? as usize).min(MAX_PED_COMPONENTS);
+        let (e, rec) = (rd_chk::<usize>(r + nm::RD_COMP_ENTRIES)?, rd_chk::<usize>(r + nm::RD_COMP_RECORDS)?);
+        if !plausible(e) || !plausible(rec) {
+            return None;
+        }
+        for i in 0..n {
+            if rd_chk::<u32>(rec + i * po::RDREC_SIZE + po::RDREC_ITEM_HASH) != Some(item) {
+                continue;
+            }
+            for (k, s) in [nm::COMP_SG_HD, nm::COMP_SG_MID, nm::COMP_SG_LOW].into_iter().enumerate() {
+                let sg = rd_chk::<usize>(e + i * nm::COMP_ENTRY_STRIDE + s).unwrap_or(0);
+                if !plausible(sg) || near.contains(&sg) || far.contains(&sg) {
+                    continue;
+                }
+                if k == 0 { near.push(sg) } else { far.push(sg) }
+            }
+        }
+    }
+    Some((dh, near, far))
+}
+
+#[cfg(test)]
+mod coat_glow_tests {
+    use super::*;
+    #[test]
+    fn the_coat_has_a_glow_map_of_its_own() {
+        assert_eq!(coat_map_path("C:/x/Fox_e.tex").as_deref(), Some("C:/x/Fox_coat_e.tex"));
+        assert_eq!(coat_map_path(""), None);
+        assert!("C:/x/Fox_coat_e.tex".ends_with(COAT_MAP) && !"C:/x/Fox_e.tex".ends_with(COAT_MAP));
+    }
+    #[test]
+    fn only_places_that_hold_ours_or_the_coats_are_touched() {
+        let mut cells: alloc::boxed::Box<[usize; 3]> = alloc::boxed::Box::new([0x1111_0000, 0x2222_0000, 0]);
+        let at = |k: usize, c: &[usize; 3]| &c[k] as *const usize as usize;
+        let mk = |slot| GlowMat { far: false, slot, old: 0x1111_0000, new: [0, 0, 0x3333_0000, 0, 0, 0] };
+        let mats = alloc::vec![mk(at(0, &cells)), mk(at(1, &cells)), mk(at(2, &cells))];
+        let mut gl = Glow { stage: 4, img: (0, 0), wins: Vec::new(), wi: 0, pos: 0, mats, sgs: Vec::new(), past: Vec::new(), shown: 0, seen: 0, retry: 0, no: Default::default(), cost: (0, 0, 0), list: (0, 0) };
+        assert_eq!(gl.show(3), 1);
+        assert_eq!(unsafe { core::ptr::read_volatile(&*cells) }, [0x3333_0000, 0x2222_0000, 0]);
+        assert_eq!(gl.show(0), 1);
+        assert_eq!(unsafe { core::ptr::read_volatile(&*cells) }, [0x1111_0000, 0x2222_0000, 0]);
+        cells[0] = 1;
+    }
+}
+
 /// A glowing material on template `tpl` with the textures of skin material `src`.
 fn glow_make(src: usize, tpl: usize, strength: f32, paint: usize, map: usize, spec2: usize) -> Option<usize> {
     let se = gl_rd::<usize>(src).and_then(gl_rd::<usize>)?;
@@ -17802,6 +18495,11 @@ fn glow_make(src: usize, tpl: usize, strength: f32, paint: usize, map: usize, sp
             GL_DIFFUSE if paint != 0 => paint,
             _ => svars.iter().find(|v| v.2 == VAR_TYPE_TEXTURE && v.0 == name).map(|v| instance_get_texture_view(sdata, v.1)).unwrap_or(0),
         };
+        // a coat may lack an input the skin has (only set while the coat's material is made)
+        let alt = GLOW_ALT.load(core::sync::atomic::Ordering::Relaxed);
+        if views[slot as usize] == 0 && alt != 0 && name != GL_DIFFUSE {
+            views[slot as usize] = texture_view_of(alt, name);
+        }
     }
     if views.contains(&0) {
         crate::log!("glow: a texture is missing: {views:x?}");

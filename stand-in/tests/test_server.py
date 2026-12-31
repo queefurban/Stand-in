@@ -66,6 +66,12 @@ tri = req("POST", f"/api/avatar/{aid}/piece", {"part": part, "triangle": 5})[1][
 ok("piece under a click", 5 in tri, f"{len(tri)} triangles")
 code, b = req("POST", f"/api/avatar/{aid}/settings", {"target": "jason", "hidden": ["nonsense"], "detail": {part: 99, "x": 2}, "options": {"legs": "sideways", "arms": False, "evil": 1}})
 ok("settings: only sensible values kept", code == 200 and b["settings"]["hidden"] == [] and b["settings"]["detail"] == {part: 4.0} and b["settings"]["options"]["legs"] == "auto" and "evil" not in b["settings"]["options"] and not b["settings"]["options"]["arms"])
+ok("fur: off at first, and every part has a guess", b["settings"]["fur"]["amount"] == 0 and set(b["info"]["fur"]) == {p["id"] for p in b["info"]["parts"]})
+code, b = req("POST", f"/api/avatar/{aid}/settings", {"fur": {"amount": 60, "mode": "pick", "parts": {part: 1.5, "zz": 1}}})
+ok("fur: kept, unknown parts dropped", code == 200 and b["settings"]["fur"]["amount"] == 60 and b["settings"]["fur"]["parts"] == {part: 1.5}, str(b["settings"]["fur"] if code == 200 else b))
+ok("fur: nonsense refused", all(req("POST", f"/api/avatar/{aid}/settings", {"fur": x})[0] == 400 for x in ({"amount": 101}, {"parts": 3}, {"mode": "all"}, "x")))
+code, b = req("POST", f"/api/avatar/{aid}/settings", {"fur": {"amount": 0}})
+ok("fur: off again", code == 200 and b["settings"]["fur"]["amount"] == 0)
 req("POST", f"/api/avatar/{aid}/settings", {"target": "lucia", "detail": {}, "options": {"arms": True}})
 mats, chains = [str(m["index"]) for m in a["info"]["materials"]], [c["id"] for c in a["info"]["chains"]]
 code, b = req("POST", f"/api/avatar/{aid}/settings", {"options": {"tail_angle": 999, "palm": "auto", "thumb": "auto", "wing_size": True, "sheet": "16K", "detail_level": "light", "face_strength": 1.5, "shoulders": -4},

@@ -28,11 +28,14 @@ from mathutils.bvhtree import BVHTree
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import atlas  # noqa: E402
 import cloth  # noqa: E402
+import fur as fur_tool  # noqa: E402
+import fur_choice  # noqa: E402
 import limbs  # noqa: E402
 from normal_groups import mark_authored_creases  # noqa: E402
 import portrait  # noqa: E402
 import pose  # noqa: E402
 import rig  # noqa: E402
+import sheets  # noqa: E402
 import small  # noqa: E402
 import springs  # noqa: E402
 from vrm_prep import Vrm, VrmError, bone_name, kind_of, tokens  # noqa: E402
@@ -609,7 +612,7 @@ def fold(arm, meshes, body, wing_bones):
 # ---------------------------------------------------------------- 3. one mesh, cleaned and reduced
 def open_twins(me, gap=0.0024):
     """Many avatars show a wing, a skirt or hair from both sides by laying a second copy right on the first, facing the
-    other way. The game draws both sides of everything, so the two would fight for the same place, and closing seams would
+    other way. Lying in the same place they would fight in shadows and reflections, and closing seams would
     even drop one of them. This moves such copies `gap` apart, leaves their rim closed, and marks them ("twin")."""
     co, (T, _) = coords(me).astype(float), triangles(me)
     if len(T) < 8 or len(T) != len(me.polygons):
@@ -686,6 +689,11 @@ def join(arm, meshes):
         n = open_twins(m.data)
         if n:
             log(f"{m.name}: {n} triangles of a doubled sheet, its two sides moved 2.4 mm apart")
+    tree = sheets.scene([m.data for m in meshes])
+    for m in meshes:
+        n, cm2 = sheets.back(m.data, tree)
+        if n:
+            log(f"{m.name}: a back for {n} triangles of a single sheet ({cm2:.0f} cm2), the game only draws the side they face")
         # Revisit geometry after fitting/opening doubled sheets. Both members of a
         # crease are sharp, so welding closes position seams without averaging their
         # two custom normal groups into each other.
@@ -1245,6 +1253,14 @@ def convert(job):
     if level == "full" and opts.get("cloth", True) and v.hand_wings():  # their skin gets finer later on, which needs room
         AIM["body_t"] -= 6500
         AIM["body_b"] -= 7000
+    fur = fur_choice.validated(job["fur"]) if job.get("fur") else None
+    fur = fur if fur and fur["amount"] > 0 else None
+    if fur:
+        if level == "light":  # hairs need the room only full detail has
+            room = FULL
+            warn("fur_light", "Fur needs the mod's full detail, so this avatar isn't kept to the outfit's own size.")
+        if not fur["coat"]:
+            fur_tool.plan(AIM, fur["amount"])
     main, arms, meshes, host, face = import_model(v, job)
     H = {k: bone_name(i) for k, i in v.human.items() if bone_name(i) in main.data.bones}
     lost = [k for k in ("hips", "spine", "head") + tuple(s + b for s in ("left", "right") for b in ("UpperArm", "LowerArm", "Hand")) if k not in H]
@@ -1333,6 +1349,9 @@ def convert(job):
             warn("heavy", "This avatar has far more detail than fits at this setting. Pick more detail, or hide parts you don't need, and the rest will look sharper.")
     tri_out = {ids[i]: int(n) for i, n in zip(*np.unique(triangles(obj.data)[1], return_counts=True))}
 
+    if fur:
+        ti, ma = triangles(obj.data)
+        fur_from = fur_tool.prepare(ti, ma, ids, len(obj.data.vertices))
     step(64, "Painting the textures")
     W, names = weight_table(obj)
     on_head = W[:, names.index("Head")] > 0 if "Head" in names else np.zeros(len(W), bool)
@@ -1373,9 +1392,8 @@ def convert(job):
     a.save(glb, at)
     counts = check(a, glb, at, body, room)
     small.breathing(a, at, log)
-
     step(84, "Writing movement, face and fingers")
-    for e in ("_springs", "_hands", "_faces", "_weight", "_cloth"):
+    for e in ("_springs", "_hands", "_faces", "_weight", "_cloth", "_fur"):
         if os.path.exists(os.path.join(out, f"model{e}.bin")):
             os.remove(os.path.join(out, f"model{e}.bin"))
     to = lambda e: os.path.join(out, "model" + e)
@@ -1384,6 +1402,12 @@ def convert(job):
                                    gdir=np.zeros(3), hit=0.0, limit=0.02, pairs=[]))
         data["anchors"], a.S = ["Head"], np.zeros((len(a.P), 1))
     small.one_mover(a, log)
+    fur_report = None
+    if fur:
+        fur_report = add_fur(v, a, at, fur, fur_from, by_id, mats, eye_mid, out, glb, log, float(opts.get("face_strength", 1.0)))
+        if fur_report:
+            counts = check(a, glb, at, body, room)
+            step(84, "Writing movement, face and fingers")
     motion = small.springs(a, data, to("_springs.bin"), log)
     done = dict(fingers=len(hand) if hand and small.hands(a, to("_hands.bin"), log) else 0,
                 face=small.faces(a, to("_faces.bin"), log, float(opts.get("face_strength", 1.0))) if a.faces else 0,
@@ -1394,7 +1418,6 @@ def convert(job):
     bad = small.verify(out, "model", a)
     if bad:
         raise VrmError("A movement file failed its own check, so nothing was kept: " + "; ".join(bad))
-
     step(87, "Taking the picture for the character switch")
     portrait.make(a, out, opts, eye_mid, log)
     if opts.get("packed", True):
@@ -1406,7 +1429,40 @@ def convert(job):
                 legs=dict(tris=counts["legs_t"], room=room["legs_t"]), body=dict(tris=counts["body_t"], room=room["body_t"]), verts=counts, hidden_removed=hidden,
                 parts=[dict(id=i, name=by_id[i]["name"], material=by_id[i]["material_name"], before=tri_in.get(i, 0), after=tri_out.get(i, 0)) for i in ids],
                 shape_mm=dict(mean=round(float(dev.mean()), 2), p99=round(float(np.percentile(dev, 99)), 1)), fit=fitrep,
-                swing=data["found"], eye_mid=None if eye_mid is None else [float(x) for x in eye_mid], motion=motion, features=done, textures=pic, warnings=WARN)
+                swing=data["found"], eye_mid=None if eye_mid is None else [float(x) for x in eye_mid], motion=motion, features=done, textures=pic, warnings=WARN, **({"fur":fur_report} if fur_report else {}))
+
+
+def add_fur(v, a, at, fur, fur_from, by_id, mats, eye_mid, out, glb, log, strength=1.0):
+    """The hairs, and the model written again with them."""
+    step(82, "Growing the fur")
+    parts = [by_id[i] for i in fur_from["ids"]]
+    kinds = {i: k for i, (_, k) in fur_choice.guess(v.parts, fur_choice.spread(v)).items()}
+    chosen = fur_choice.chosen(fur, v.parts, fur_choice.spread(v))
+    chosen = {p["id"]: chosen[p["id"]] for p in parts if p["id"] in chosen}
+    to = os.path.join(out, "model_fur.bin")
+    if os.path.exists(to):
+        os.remove(to)
+    if os.environ.get("STANDIN_FUR_DUMP"):  # tests: the skin before the hairs
+        import pickle
+        pickle.dump(dict(a={k: x for k, x in a.__dict__.items() if k != "log"}, at=at, src=fur_from, fur=fur, chosen=chosen, kinds=kinds, eye_mid=eye_mid), open(os.path.join(out, "before_fur.pickle"), "wb"))
+    if fur["coat"]:
+        import coat_grow
+        try:
+            n = coat_grow.grow(dict(a=a, at=at, src=fur_from, fur=fur, chosen=chosen, kinds=kinds, eye_mid=eye_mid), os.path.join(out, "model.tex"), os.path.join(out, "coat_hairs.npz"),
+                               int(coat_grow.MOST * fur["amount"] / 100), strength, log)
+        except fur_choice.FurError as e:
+            raise VrmError(str(e)) from e
+        return dict(coat=n)
+    try:
+        rep = fur_tool.grow(a, at, fur_from, fur, chosen, fur_from["ids"], kinds, eye_mid, os.path.join(out, "model.tex"), log, warn)
+    except fur_choice.FurError as e:
+        raise VrmError(str(e)) from e
+    if rep:
+        a.save(glb, at)
+        fur_tool.write(to, a, rep)
+        if os.environ.get("STANDIN_FUR_DUMP"):
+            np.savez(os.path.join(out, "fur_roots.npz"), corners=a.roots[0], shares=a.roots[1])
+    return rep
 
 
 def check(a, glb, at, body, room):

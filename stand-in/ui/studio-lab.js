@@ -5,7 +5,7 @@
   const copy=v=>structuredClone(v);
   const same=(x,y)=>x===y||JSON.stringify(sorted(x))===JSON.stringify(sorted(y));
   function sorted(v){return Array.isArray(v)?v.map(sorted):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sorted(v[k])])):v;}
-  function mount({get,call,ask,toast,neutral,info,bindRangeHistory,rangeMeta,record,onRigSaved}){
+  function mount({get,call,ask,toast,neutral,info,bindRangeHistory,rangeMeta,record,recordGameplay,onRigSaved}){
     const el=id=>document.getElementById(id);
     if(!el('motionLab')||!el('gameplayLab'))return null;
     const gpPanel=el('gameplayLab'),rigPanel=el('rigLab'),weather=el('environmentLab'),motion=el('motionLab');
@@ -23,7 +23,7 @@
       if(context){if(gp)drafts.set(context,{revision:gp.revision,values:copy(gpDraft)});if(rig&&rigDraft)rigDrafts.set(context.split('|')[0],{revision:rig.revision,values:copy(rigDraft)});}
       leavePreview();gen++;gpReq++;rigReq++;context='';gp=null;gpDraft={};gpBusy=false;rig=null;rigDraft=null;rigBusy=false;
       rigRole='';poseRole='';speed=1;el('motionSpeed').value='1';el('motionSpeedOut').value='1×';
-      el('gpControls').replaceChildren();el('rigBody').replaceChildren();syncActions();
+      el('gpControls').replaceChildren();el('gpAdvancedControls').replaceChildren();el('rigBody').replaceChildren();syncActions();
     }
     function leavePreview(){stopMotion();const {stage,a}=get();if(a && sc)stage.environmentDraft?.({wetness:0,wind:0},info(),a.settings.chains,a.settings.options);sc=null;}
     const active=()=>clip!=='idle';
@@ -75,7 +75,7 @@
     weather.ontoggle=()=>{const {stage,a,ready}=get();if(!weather.open&&a&&ready&&sc)stage.environmentDraft?.({wetness:0,wind:0},info(),a.settings.chains,a.settings.options);sc=null;drawEnvironment(true);};
     function sync(apply=false){
       const k=key();
-      if(k!==context){leave();context=k;if(k){const a=get().a;env=copy(auditions.get(a.id)||{wetness:0,wind:0});status(el('gpTarget'),'For '+a.name+' as '+(a.settings.target==='lucia'?'Lucia':'Jason')+'. Unchecked controls inherit the game-wide value. Saving a library preset does not apply it.');
+      if(k!==context){leave();context=k;if(k){const a=get().a;env=copy(auditions.get(a.id)||{wetness:0,wind:0});status(el('gpTarget'),a.name+' · '+(a.settings.target==='lucia'?'Lucia':'Jason')+' · Save here, then apply to game.');
         if(gpPanel.open)void loadGP();if(rigPanel.open)void loadRig();}}
       drawMotion();drawEnvironment(apply);syncActions();
     }
@@ -87,11 +87,11 @@
       el('gpRevert').disabled=!gp||busy||!!dirty||!rt?.canRevert||!!rt?.blocked;
       el('gpReload').disabled=gpBusy||!key();el('rigReload').disabled=rigBusy||!key();
       const rbusy=rigBusy||blocked||key()!==context;
-      el('rigBody').inert=rbusy;el('gpControls').inert=busy;rigPanel.setAttribute('aria-busy',String(rigBusy));gpPanel.setAttribute('aria-busy',String(gpBusy));
+      el('rigBody').inert=rbusy;el('gpControls').inert=busy;el('gpAdvancedControls').inert=busy;el('gpRecommended').disabled=!gp||busy||same(gpDraft,gp.recommended);el('gpInheritAll').disabled=!gp||busy||!Object.keys(gpDraft).length;rigPanel.setAttribute('aria-busy',String(rigBusy));gpPanel.setAttribute('aria-busy',String(gpBusy));
       el('rigSave').disabled=!rig||rbusy||same(rig.overrides,rigDraft);
       el('rigReset').disabled=!rig||rbusy||(!Object.keys(rig.overrides?.bones||{}).length&&!Object.keys(rig.overrides?.poses||{}).length);
     }
-    function clearGP(text){gp=null;gpDraft={};el('gpControls').replaceChildren();status(gpStatus,text);syncActions();}
+    function clearGP(text){gp=null;gpDraft={};el('gpControls').replaceChildren();el('gpAdvancedControls').replaceChildren();status(gpStatus,text);syncActions();}
     async function loadGP(force=false){
       const k=key(),n=gen,i=++gpReq,a=get().a;if(!k||k!==context||!gpPanel.open)return;
       if(force&&gp&&!same(gpDraft,gp.values)&&!await ask('Discard unsaved preset edits?','The saved library preset and game will not change.','Reload saved preset'))return;
@@ -103,33 +103,95 @@
       finally{if(cur(k,n)&&i===gpReq){gpBusy=false;syncActions();}}
     }
     const percent=n=>Math.round(Number(n)*100)+'%';
+    const effective=c=>Object.hasOwn(gpDraft,c.key)?gpDraft[c.key]:c.inherited??c.default;
+    const effectiveKey=k=>{const c=gp?.controls?.find(x=>x.key===k);return c?effective(c):null;};
+    function profileLabel(){
+      if(!gp)return;
+      const recommended=same(gpDraft,gp.recommended||{}),inherit=!Object.keys(gpDraft).length;
+      status(el('gpProfileLabel'),recommended?'Recommended profile':inherit?'Inherit game settings':'Custom profile');
+      status(el('gpProfileHint'),recommended?'Supported effects on by default.':inherit?'Keeps your existing game-wide values.':'Your saved and draft choices for this avatar.');
+      el('gpRecommendedCard').classList.toggle('recommended',recommended);
+    }
+    function draftChange(next,meta={},redraw=true){
+      if(!gp||gpBusy||same(gpDraft,next))return;
+      const before=copy(gpDraft);gpDraft=copy(next);
+      recordGameplay?.(gp.target,before,copy(gpDraft),meta);
+      if(redraw)drawGP();else{profileLabel();syncActions();}
+    }
+    function notMapped(k){
+      const a=get().a,f=a?.info?.found,chains=a?.info?.chains;if(!f)return '';
+      const kinds=['tail','ears','hair','whiskers','wings'];
+      const hasKind=kind=>Array.isArray(chains)&&chains.some(c=>(a.settings.chains?.[c.id]?.as||kinds[c.kind])===kind && (c.how!=='none'||a.settings.chains?.[c.id]?.as));
+      if(k==='native_mood_ear_gain'&&Array.isArray(chains)&&!hasKind('ears'))return 'No mapped ears';
+      if(k==='native_mood_tail_gain'&&Array.isArray(chains)&&!hasKind('tail'))return 'No mapped tail';
+      if(k==='wind_strength'&&Array.isArray(chains)&&!chains.some(c=>c.how!=='none'||a.settings.chains?.[c.id]?.as)&&!a.swing_from)return 'No mapped springs';
+      if(k==='native_face_gain'&&Array.isArray(f.face)&&!f.face.length&&!f.native_alias_face)return 'No mapped face shapes';
+      if(k==='native_face_mouth'&&f.jaw==='none'&&!f.viseme_jaw&&!(f.face||[]).some(k=>/^vis/i.test(k)))return 'No mapped mouth';
+      if(k==='native_viseme_mix'&&Array.isArray(f.face)&&!f.face.some(k=>/^vis/i.test(k)))return 'No authored mouth channels';
+      return '';
+    }
     function drawGP(){
-      if(!gp)return;const rootEl=el('gpControls'),out=[],rt=gp.runtime||{};
-      const weatherGroup=mk('div',undefined,'lab-group'),expressionGroup=mk('details',undefined,'lab-group'),otherGroup=mk('details',undefined,'lab-group');weatherGroup.append(mk('strong','Weather & physics'));expressionGroup.open=rootEl.querySelector('[data-group=expressions]')?.open||false;expressionGroup.dataset.group='expressions';expressionGroup.append(mk('summary','Expression intensity'));otherGroup.append(mk('summary','Other controls'));
-      for(const c of gp.controls||[]){
-        const has=Object.hasOwn(gpDraft,c.key),v=has?gpDraft[c.key]:c.inherited??c.default;
-        const box=mk('div',undefined,'lab-row'),flag=mk('input');flag.type='checkbox';flag.checked=has;flag.dataset.override=c.key;
-        const line=mk('label',undefined,'lab-flag'),title=mk('span',c.label,'lab-label');line.append(flag,title);box.append(line);
-        const val=mk('div',undefined,'lab-slider'),i=mk('input'),id='gp-'+c.key;i.id=id;i.disabled=!has;i.dataset.gp=c.key;
-        if(c.kind==='boolean'){i.type='checkbox';i.checked=!!v;const l=mk('label','Enabled','lab-flag');l.prepend(i);box.append(l);}
-        else{const l=mk('label','Strength');l.htmlFor=id;const o=mk('output',percent(v));o.htmlFor=id;
-          Object.assign(i,{type:'range',min:c.min,max:c.max,step:c.step||.05,value:v});i.setAttribute('aria-valuetext',percent(v));val.append(l,o,i);box.append(val);
-          i.oninput=()=>{if(!has||gpBusy)return;const x=clamp(i.value,c.min,c.max,c.default);gpDraft[c.key]=x;o.value=percent(x);i.setAttribute('aria-valuetext',percent(x));syncActions();};
+      if(!gp)return;
+      const rootEl=el('gpControls'),advanced=el('gpAdvancedControls'),rt=gp.runtime||{};
+      const groups=[
+        ['Secondary motion','Springs, ears and tail',['wind_strength','native_mood_ear_gain','native_mood_tail_gain']],
+        ['Weather','Prepared model surfaces',['wetness_strength']],
+        ['Expressions & voice','Recognized face shapes',['native_face_gain','native_face_mouth','native_viseme_mix']]
+      ],labels={wind_strength:'Wind response',native_mood_ear_gain:'Ear reactions',native_mood_tail_gain:'Tail reactions',wetness_strength:'Wet appearance',native_face_gain:'Face expressions',native_face_mouth:'Mouth movement',native_viseme_mix:'Authored blend'};
+      const controls=gp.controls||[],drawn=[];
+      for(const [title,sub,keys] of groups){
+        const card=mk('section',undefined,'gp-group'),head=mk('div',undefined,'gp-group-head'),left=mk('div'),pill=mk('span',undefined,'gp-chip');left.append(mk('strong',title),mk('small',sub));head.append(left,pill);card.append(head);
+        const on=title==='Secondary motion'?!!effectiveKey('wind_enabled')||effectiveKey('native_mood_ear_gain')>0||effectiveKey('native_mood_tail_gain')>0:keys.some(k=>effectiveKey(k)>0);
+        pill.textContent=on?'On':'Off';pill.classList.toggle('off',!on);
+        for(const k of keys){
+          const c=controls.find(x=>x.key===k);if(!c)continue;
+          const v=effective(c),id='gp-'+k,i=mk('input'),row=mk('label',undefined,'gp-range'),label=mk('span',labels[k]||c.label),o=mk('output',percent(v));row.htmlFor=id;i.id=id;i.dataset.gp=k;i.title=c.hint||'';
+          Object.assign(i,{type:'range',min:c.min,max:c.max,step:c.step||.05,value:v});
+          const unmapped=notMapped(k);i.disabled=!!unmapped||(k==='wind_strength'&&!effectiveKey('wind_enabled'));
+          i.setAttribute('aria-valuetext',percent(v));i.style.setProperty('--gp-fill',(100*(v-c.min)/(c.max-c.min))+'%');
+          if(unmapped){label.append(mk('small',unmapped,'gp-inherit-tag'));i.title=unmapped+'; keep source mapping choices in Rig & parts.';}
+          else if(i.disabled){label.textContent='Wind response (off)';i.title='Enable wind under Advanced options.';}
+          if(!Object.hasOwn(gpDraft,k))label.append(mk('small','Inherited','gp-inherit-tag'));
+          bindRangeHistory(i,'gp:'+gp.target+':'+k);
+          i.oninput=()=>{if(i.disabled||gpBusy)return;const x=clamp(i.value,c.min,c.max,c.default);o.value=percent(x);i.setAttribute('aria-valuetext',percent(x));i.style.setProperty('--gp-fill',(100*(x-c.min)/(c.max-c.min))+'%');label.querySelector('.gp-inherit-tag')?.remove();
+            draftChange({...gpDraft,[k]:x},rangeMeta('gp:'+gp.target+':'+k,labels[k]||c.label),false);
+            pill.textContent=Object.entries(gpDraft).some(([key,val])=>keys.includes(key)&&Number(val)>0)||keys.some(key=>effectiveKey(key)>0)?'On':'Off';
+          };
+          row.append(label,i,o);card.append(row);
         }
-        if(c.kind==='boolean')i.onchange=()=>{if(!has||gpBusy)return;gpDraft[c.key]=i.checked;syncActions();};
-        flag.onchange=()=>{if(gpBusy)return;if(flag.checked)gpDraft[c.key]=v;else delete gpDraft[c.key];drawGP();rootEl.querySelector('[data-override="'+CSS.escape(c.key)+'"]')?.focus({preventScroll:true});};
-        box.append(mk('small',c.hint||'', 'small'));
-        (c.key.startsWith('native_')?expressionGroup:['wetness_strength','wind_strength','wind_enabled','adaptive_secondary'].includes(c.key)?weatherGroup:otherGroup).append(box);
+        if(title==='Weather'&&rt.compatible&&rt.file&&rt.capabilities?.wetness===false)card.append(mk('small','Current installed model needs prepared wet surfaces.','gp-note'));
+        drawn.push(card);
       }
-      for(const g of [weatherGroup,expressionGroup,otherGroup])if(g.children.length>1)out.push(g);
-      rootEl.replaceChildren(...out);
+      // Two booleans are presented once, here as status; the actual controls live in Advanced.
+      const adaptive=mk('div',undefined,'gp-adaptive');adaptive.append(mk('span','Adaptive secondary motion'),mk('b',effectiveKey('adaptive_secondary')?'On':'Off'));drawn.push(adaptive);
+      rootEl.replaceChildren(...drawn);
+      advanced.replaceChildren();
+      for(const c of controls){
+        const k=c.key,has=Object.hasOwn(gpDraft,k),v=effective(c),row=mk('label',undefined,'gp-advanced-row'),name=mk('span',labels[k]||c.label),sel=mk('select');sel.setAttribute('aria-label',(labels[k]||c.label)+' mode');sel.dataset.gpMode=k;
+        if(c.kind==='boolean'){
+          for(const [value,text] of [['inherit','Inherit game'],['on','On'],['off','Off']]){const opt=mk('option',text);opt.value=value;sel.append(opt);}
+          sel.value=has?(v?'on':'off'):'inherit';
+        }else{
+          for(const [value,text] of [['inherit','Inherit game'],['recommended','Recommended'],['custom','Custom strength'],['off','Off']]){const opt=mk('option',text);opt.value=value;sel.append(opt);}
+          sel.value=!has?'inherit':v===0?'off':v===gp.recommended?.[k]?'recommended':'custom';
+        }
+        sel.onchange=()=>{const next={...gpDraft};if(sel.value==='inherit')delete next[k];else if(sel.value==='off')next[k]=c.kind==='boolean'?false:0;else if(sel.value==='on')next[k]=true;else if(sel.value==='recommended')next[k]=gp.recommended?.[k]??c.default;else next[k]=v;
+          draftChange(next,{label:'gameplay '+c.label});advanced.querySelector('[data-gp-mode="'+CSS.escape(k)+'"]')?.focus({preventScroll:true});};
+        row.append(name,sel);advanced.append(row);
+      }
       const bits=[];
-      if(rt.reason)bits.push(rt.reason);
-      if(rt.compatible&&rt.file&&rt.capabilities?.wetness===false)bits.push('The installed avatar has no verified wet surface set. Wetness will not show until a compatible conversion is installed.');
-      if(rt.file)bits.push('Selected game file: '+rt.file+'.');
-      if(!rt.compatible)bits.push('You can still save a preset in the library.');
-      if(rt.active?.owned)bits.push(rt.active.matches?'Saved override matches the active game preset.':'A previous saved override is active.');
-      status(gpStatus,bits.join(' ')||'Changes stay in this library until you explicitly apply them to a compatible mod.');syncActions();
+      if(rt.blocked)bits.push(rt.blocked);
+      else if(rt.reason)bits.push(rt.reason);
+      if(rt.active?.owned)bits.push(rt.active.matches?'Saved profile is applied.':'A previous profile is applied.');
+      status(gpStatus,bits.join(' ')||'Changes stay in the library until you select Apply to game.');
+      profileLabel();syncActions();
+    }
+    el('gpRecommended').onclick=()=>{if(gp)draftChange(gp.recommended||{},{label:'recommended gameplay profile'});};
+    el('gpInheritAll').onclick=()=>draftChange({},{label:'inherit gameplay settings'});
+    function restoreGameplay(role,values){
+      const k=get().a?.id+'|'+role;
+      if(gp&&key()===k&&gp.target===role){gpDraft=copy(values);drawGP();}
+      else {const d=drafts.get(k);if(d)drafts.set(k,{revision:d.revision,values:copy(values)});}
     }
     async function gpWrite(action){
       const a=get().a,k=key(),n=gen,rt=gp?.runtime;if(!a||!gp||!cur(k,n)||gpBusy||el({save:'gpSave',apply:'gpApply',revert:'gpRevert'}[action]).disabled)return;
@@ -256,7 +318,7 @@
       finally{if(cur(k,n)){rigBusy=false;syncActions();}}
     }
     rigPanel.ontoggle=()=>{if(rigPanel.open&&!rig&&!rigBusy)void loadRig();};el('rigReload').onclick=()=>void loadRig(true);el('rigSave').onclick=()=>void rigWrite(false);el('rigReset').onclick=()=>void rigWrite(true);
-    return {sync,syncActions,leave,leavePreview,stopMotion,motionActive:active,restoreEnvironment:v=>{weather.open=true;setEnv(v);}};
+    return {sync,syncActions,leave,leavePreview,stopMotion,motionActive:active,restoreGameplay,reloadGameplay:()=>{if(gpPanel.open&&!gpBusy)void loadGP();},restoreEnvironment:v=>{weather.open=true;setEnv(v);}};
   }
   root.StandInLabs=Object.freeze({mount});
 })(globalThis);

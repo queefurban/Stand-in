@@ -4,7 +4,7 @@ const assert = require('node:assert/strict'), vm = require('node:vm'), fs = requ
 const src = fs.readFileSync(path.join(__dirname,'../ui/app.js'),'utf8').replace(/^import .*;\s*$/gm,'');
 function fixture() {
   class El { constructor(){this.attrs={}; this.dataset={}; this.classList={add(){},toggle(){}}; this.open=true;this.hidden=false;}
-    setAttribute(k,v){this.attrs[k]=String(v);} getAttribute(k){return this.attrs[k]}; closest(){return this;} querySelector(){return null;} replaceChildren(){} }
+    addEventListener(){} setAttribute(k,v){this.attrs[k]=String(v);} getAttribute(k){return this.attrs[k]}; closest(){return this;} querySelector(){return null;} replaceChildren(){} }
   const nodes = new Map(), get = s=>nodes.get(s)||nodes.set(s,new El()).get(s);
   const document={querySelector:get,querySelectorAll:()=>[],body:new El(),createElement:()=>new El()};
   const frames=[], ops=[], calls=[];

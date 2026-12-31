@@ -2,6 +2,7 @@
 import glob
 import os
 import subprocess
+import sys
 import winreg
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -32,6 +33,13 @@ def find_blender(saved=None):
         c += sorted(glob.glob(os.path.join(p, "Blender Foundation", "Blender *", "blender.exe")), reverse=True)
         c.append(os.path.join(p, "Steam", "steamapps", "common", "Blender", "blender.exe"))
     return next((os.path.normpath(x) for x in c + _steam() if x and os.path.isfile(x)), None)
+
+
+def start_coat(job_file, game, cache):
+    """The fur coat, after Blender is done. Runs on the Python this program runs on."""
+    cmd = [sys.executable, "-I", "-B", os.path.join(HERE, "coat", "build.py"), os.path.dirname(job_file), game, cache]
+    return subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, text=True, encoding="utf8", errors="replace",
+                            env=dict(os.environ, PYTHONIOENCODING="utf8"), creationflags=subprocess.BELOW_NORMAL_PRIORITY_CLASS | subprocess.CREATE_NO_WINDOW)
 
 
 def start(blender, job_file):

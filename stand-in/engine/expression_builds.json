@@ -37,5 +37,12 @@
     "native_viseme_mix",
     "native_mood_ear_gain",
     "native_mood_tail_gain"
+  ],
+  "967a5b70c282ce5de0d3fe594a3fd7969205450d867916f950e0175b19b68e88": [
+    "native_face_gain",
+    "native_face_mouth",
+    "native_viseme_mix",
+    "native_mood_ear_gain",
+    "native_mood_tail_gain"
   ]
 }
