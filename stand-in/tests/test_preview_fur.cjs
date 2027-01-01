@@ -10,7 +10,7 @@ function skin(coat){
   const id=new Float32Array(16);for(let i=0;i<4;i++)id[i*5]=1;const z=()=>new Uint8Array(1);
   return {P:new Float32Array(P),N:new Float32Array(N),UV:new Float32Array(UV),T:new Uint32Array(T),J,W,part:new Uint16Array(part),mesh:new Uint16Array(m),meshAt:new Uint16Array(n),scale:1,
     parts:[{id:'0.0',kind:'fur'},{id:'1.0',kind:'gear'}],meshes:[{inverse:id,firstJoint:0,color:null,tint:[1,.5,0],glow:null,glowTint:[0,0,0],keys:[],reach:.3}],
-    joints:{dir:new Float32Array([0,-1,0]),len:new Float32Array([.02]),group:z(),head:z(),foot:z(),eye:z(),swing:z(),bare:z()},up:[0,1,0],ahead:[0,0,1],head:[0,1.4,0],eye:null,nose:[0,9,0],palms:[]};
+    joints:{dir:new Float32Array([0,-1,0]),len:new Float32Array([.02]),group:z(),head:z(),foot:z(),eye:z(),swing:z(),bare:z(),whisk:z()},up:[0,1,0],ahead:[0,0,1],head:[0,1.4,0],eye:null,nose:[0,9,0],palms:[]};
 }
 const F=(x={})=>({amount:100,length:1,width:1,lift:1,messy:1,face:1,body:1,limbs:1,tail:1,parts:{'0.0':1},hidden:[],...x});
 async function make(coat){const w=await load(),s=w.prepare(skin(coat));s.cut=new Uint8Array(s.m);s.cutName='';return [w,s];}

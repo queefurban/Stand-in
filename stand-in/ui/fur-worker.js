@@ -101,7 +101,7 @@ export function prepare(s) {
   const share = (i, x) => { let v = 0; for (let k = 0; k < 4; k++) v += s.W[i * 4 + k] * x[s.J[i * 4 + k]]; return v; };
   // which way the fur lies, how long it is
   const lay = new Float32Array(n * 3), len = new Float32Array(n), region = new Float32Array(n * 4), { up, ahead } = s, U = [0, 1, 2].map((k) => -up[k] - 0.1 * ahead[k]);
-  const headShare = new Float32Array(n);
+  const headShare = new Float32Array(n), longer = new Float32Array(n);
   for (let i = 0; i < n; i++) {
     let x = 0, y = 0, z = 0, l = 0, h = 0;
     for (let k = 0; k < 4; k++) {
@@ -113,7 +113,7 @@ export function prepare(s) {
     if (h > 0) {
       const d = [0, 1, 2].map((k) => P[i * 3 + k] - s.nose[k]), r = Math.hypot(...d) || 1, back = st(-((P[i * 3] - s.head[0]) * ahead[0] + (P[i * 3 + 1] - s.head[1]) * ahead[1] + (P[i * 3 + 2] - s.head[2]) * ahead[2]) / 0.10);
       const v = [0, 1, 2].map((k) => d[k] / r * (1 - 0.6 * back) + (-up[k] - 0.15 * ahead[k]) * back * 0.8), q = Math.hypot(...v) || 1;
-      x += h * v[0] / q; y += h * v[1] / q; z += h * v[2] / q; l += h * (0.0035 + 0.0125 * st((r - 0.02) / 0.20));
+      x += h * v[0] / q; y += h * v[1] / q; z += h * v[2] / q; l += h * (0.0035 + 0.0125 * st((r - 0.02) / 0.20)); longer[i] = h * 0.0025 * st((r - 0.03) / 0.05);
     }
     lay[i * 3] = x; lay[i * 3 + 1] = y; lay[i * 3 + 2] = z; len[i] = l;
   }
@@ -136,15 +136,15 @@ export function prepare(s) {
   }
   const box = new Map();
   for (let i = 0; i < n; i++) {
-    const r = root(key[i]); let b = box.get(r); if (!b) box.set(r, b = { lo: [9, 9, 9], hi: [-9, -9, -9], area: 0, head: 0, swing: 0, n: 0 });
+    const r = root(key[i]); let b = box.get(r); if (!b) box.set(r, b = { lo: [9, 9, 9], hi: [-9, -9, -9], area: 0, head: 0, swing: 0, whisk: 0, n: 0 });
     for (let k = 0; k < 3; k++) { const x = P[i * 3 + k]; if (x < b.lo[k]) b.lo[k] = x; if (x > b.hi[k]) b.hi[k] = x; }
-    b.head += headShare[i]; b.swing += share(i, J.swing); b.n++;
+    b.head += headShare[i]; b.swing += share(i, J.swing); if (share(i, J.whisk) > 0.3) b.whisk++; b.n++;
   }
   let body = null, all = 0;
   const piece = new Array(m);
   for (let t = 0; t < m; t++) { const b = piece[t] = box.get(root(key[T[t * 3]])); b.area += area[t]; all += area[t]; }
   for (const b of box.values()) { b.size = Math.max(...b.hi.map((x, k) => x - b.lo[k])); if (!body || b.area > body.area) body = b; }
-  // what can never have fur, whatever is ticked. 1 = free, 0.6.. = thinner around the eyes
+  // what can never have fur, whatever is ticked. 1 = free
   const mask = new Float32Array(m).fill(1), eyes = [];
   const tri = (t, x) => (share(T[t * 3], x) + share(T[t * 3 + 1], x) + share(T[t * 3 + 2], x)) / 3;
   for (let t = 0; t < m; t++) {
@@ -155,18 +155,19 @@ export function prepare(s) {
     if (h > 0.5 && Math.hypot(mid[a] - s.nose[0], mid[a + 1] - s.nose[1], mid[a + 2] - s.nose[2]) < 0.012) mask[t] = 0;
     for (const p of s.palms) if (tri(t, p.of) > 0.5 && fn[a] * p.way[0] + fn[a + 1] * p.way[1] + fn[a + 2] * p.way[2] > 0.45) mask[t] = 0;
     if (tri(t, J.foot) > 0.4 && fn[a] * up[0] + fn[a + 1] * up[1] + fn[a + 2] * up[2] < -0.45) mask[t] = 0;
-    if (tri(t, J.bare) > 0.3) mask[t] = 0;
+    if (tri(t, J.bare) > 0.3 || (tri(t, J.whisk) > 0.3 && b.whisk / b.n > 0.5)) mask[t] = 0;   // the skin around a whisker keeps its fur
   }
+  const eyeFar = new Float32Array(m).fill(1);
   if (eyes.length) {
-    const cells = new Map(), c = (x) => Math.floor(x / 0.02), name = (x, y, z) => (x + 500) * 1e6 + (y + 500) * 1e3 + z + 500;
+    const cells = new Map(), c = (x) => Math.floor(x / 0.08), name = (x, y, z) => (x + 500) * 1e6 + (y + 500) * 1e3 + z + 500;
     for (let i = 0; i < eyes.length; i += 3) { const k = name(c(eyes[i]), c(eyes[i + 1]), c(eyes[i + 2])); let l = cells.get(k); if (!l) cells.set(k, l = []); l.push(i); }
     for (let t = 0; t < m; t++) if (mask[t] && headShare[T[t * 3]] > 0.3) {
       const x = mid[t * 3], y = mid[t * 3 + 1], z = mid[t * 3 + 2]; let d = 1;
       for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) for (let k = -1; k < 2; k++) for (const e of cells.get(name(c(x) + i, c(y) + j, c(z) + k)) || []) d = Math.min(d, Math.hypot(x - eyes[e], y - eyes[e + 1], z - eyes[e + 2]));
-      if (d < 0.006) mask[t] = 0; else if (d < 0.020) mask[t] *= 0.6 + 0.4 * st((d - 0.006) / 0.014);
+      eyeFar[t] = d; if (d < 0.0025) mask[t] = 0;
     }
   }
-  return { ...s, n, m, lay, len, region, area, fn, mid, mask, open: null, openFor: '' };
+  return { ...s, n, m, lay, len, longer, headShare, eyeFar, region, area, fn, mid, mask, open: null, openFor: '' };
 }
 
 // inside the mouth, in folds, under clothes: one straight look and four tilted ones, as in fur.py
@@ -204,11 +205,14 @@ export function grow(s, f) {
   for (let t = 0; t < m; t++) furry[t] = s.mask[t] > 0 && dens[s.part[t]] > 0 && !s.cut[t] && s.area[t] > 1e-10 ? 1 : 0;
   openings(s, gone, furry); covered(s, furry, gone, dens);
   const opt = [f.body, f.face, f.limbs, f.tail], L = new Float32Array(s.n), G = new Float32Array(s.n), amount = Math.min(1, f.amount / 100);
-  for (let i = 0; i < s.n; i++) { let g = 0; for (let k = 0; k < 4; k++) g += s.region[i * 4 + k] * opt[k]; G[i] = g; L[i] = clamp(s.len[i] * 0.5 * clamp(g, 0.25, 2), ...LONG) * f.length; }
-  const sum = new Float64Array(m); let tot = 0;
+  for (let i = 0; i < s.n; i++) { let g = 0; for (let k = 0; k < 4; k++) g += s.region[i * 4 + k] * opt[k]; G[i] = g; L[i] = clamp(s.len[i] * 0.5 * clamp(g, 0.25, 2), ...LONG) * f.length + s.longer[i] * clamp(g, 0, 2) * f.length; }
+  const sum = new Float64Array(m); let tot = 0, all = 0;   // the face gets more hairs, most around the eyes
   for (let t = 0; t < m; t++) {
-    if (furry[t] && s.open[t] && !s.cover[t] && (G[T[t * 3]] + G[T[t * 3 + 1]] + G[T[t * 3 + 2]]) / 3 >= 0.05) tot += dens[s.part[t]] * s.mask[t] * Math.max(s.mask[t], 0.6) * s.area[t];
-    sum[t] = tot;
+    if (furry[t] && s.open[t] && !s.cover[t] && (G[T[t * 3]] + G[T[t * 3 + 1]] + G[T[t * 3 + 2]]) / 3 >= 0.05) {
+      const w = dens[s.part[t]] * s.area[t], h = (s.headShare[T[t * 3]] + s.headShare[T[t * 3 + 1]] + s.headShare[T[t * 3 + 2]]) / 3;
+      tot += w; all += w * (1 + 0.5 * h + 0.9 * (1 - st((s.eyeFar[t] - 0.02) / 0.06)));
+    }
+    sum[t] = all;
   }
   const want = Math.min(Math.floor(MOST * amount), Math.floor(18e4 * tot)), big = want ? clamp(Math.sqrt(THICK * tot * amount / want), 1, 1.6) : 1;
   if (!want) return { hairs: 0, meshes: [] };
@@ -218,7 +222,7 @@ export function grow(s, f) {
   for (let round = 0; round < 3 && done < want; round++) {
     const tries = round ? Math.ceil((want - done) * 1.12) + 200 : want; t = 0;
     for (let q = 0; q < tries && done < want; q++) {
-      const at = (q + rng()) / tries * tot; while (t < m - 1 && sum[t] <= at) t++;
+      const at = (q + rng()) / tries * all; while (t < m - 1 && sum[t] <= at) t++;
       const u = Math.sqrt(rng()), v = rng(), b0 = 1 - u, b1 = u * (1 - v), b2 = u * v, A = T[t * 3], B = T[t * 3 + 1], C = T[t * 3 + 2];
       const mix = (X, k) => X[A * 3 + k] * b0 + X[B * 3 + k] * b1 + X[C * 3 + k] * b2;
       let nx = mix(N, 0), ny = mix(N, 1), nz = mix(N, 2), l = Math.hypot(nx, ny, nz) || 1; nx /= l; ny /= l; nz /= l;
@@ -226,7 +230,7 @@ export function grow(s, f) {
       if (nx * fx + ny * fy + nz * fz < 0.3) { nx = fx; ny = fy; nz = fz; }
       const mess = 0.10 * f.messy; let dx = mix(s.lay, 0) + normal() * mess, dy = mix(s.lay, 1) + normal() * mess, dz = mix(s.lay, 2) + normal() * mess;
       l = dx * nx + dy * ny + dz * nz; dx -= nx * l; dy -= ny * l; dz -= nz * l; l = Math.hypot(dx, dy, dz) || 1; dx /= l; dy /= l; dz /= l;
-      let ln = (L[A] * b0 + L[B] * b1 + L[C] * b2) * big * (0.85 + 0.27 * rng());
+      let ln = (L[A] * b0 + L[B] * b1 + L[C] * b2) * big * (0.85 + 0.27 * rng()) * (0.65 + 0.35 * st((s.eyeFar[t] - 0.0025) / 0.015));
       const px = mix(P, 0), py = mix(P, 1), pz = mix(P, 2), hx = dx * cl + nx * sl, hy = dy * cl + ny * sl, hz = dz * cl + nz * sl;
       const wd = Math.min(WIDE * big * f.width, 0.16 * ln) / 2, free = s.grid.free(px + nx * 0.0004, py + ny * 0.0004, pz + nz * 0.0004, hx, hy, hz, ln * 1.05);
       if (free < ln * 1.05) ln = 0.85 * free;

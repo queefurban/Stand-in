@@ -41,12 +41,13 @@ def ready_parts(stem):
         return ()
 
 
-def build(stem, log):
+def build(stem, log, map_=None):
+    """map_: 128 x 128 bytes, how many percent of its brightness each place keeps (fur coats). Without it everywhere 86."""
     stem = Path(stem)
     dry = Path(str(stem) + ".dds")
     if not weather_surface.ready(stem) or not weather_surface._has_native_color(dry):
         return ()
-    if ready_parts(stem):
+    if map_ is None and ready_parts(stem):
         return ready_parts(stem)
     helper = Path(__file__).with_name("wet_color.exe")
     try:
@@ -54,7 +55,11 @@ def build(stem, log):
         with tempfile.TemporaryDirectory(prefix="standin-soaked-", dir=stem.parent) as temporary:
             folder = Path(temporary)
             wet = folder / "soaked.dds"
-            result = subprocess.run([str(helper), str(dry), str(wet)], capture_output=True,
+            extra = []
+            if map_ is not None:
+                (folder / "map").write_bytes(map_)
+                extra = [str(folder / "map")]
+            result = subprocess.run([str(helper), str(dry), str(wet), *extra], capture_output=True,
                                     text=True, check=True, timeout=90,
                                     creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
             wet_signature = _color_signature(wet)

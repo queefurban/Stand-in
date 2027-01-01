@@ -55,7 +55,7 @@ def release(version, dll, change=None):
             with open(os.path.join(p, f), "rb") as g:
                 r["Stand-In/" + os.path.relpath(os.path.join(p, f), HERE).replace("\\", "/")] = g.read()
     r["Stand-In/VERSION"] = version.encode()
-    r["2 Open Stand-In.cmd"] = b"@echo off"
+    r[S.START] = b"@echo off"
     r["Avatar mod/" + DLL] = dll
     r["Avatar mod/mod.json"] = json.dumps(dict(version=version, files={DLL: h(dll)})).encode()
     r.update(change or {})
@@ -157,7 +157,7 @@ for k, v in release("2.1.1", OLD, {"Stand-In/engine/gone.py": b"x = 1"}).items()
     write(os.path.join(top, k), v)
 write(os.path.join(top, "Stand-In", "my own file.txt"), b"mine")
 ok("a release is known as one", S.root(os.path.join(top, "Stand-In")) == top)
-ok("the source folder isn't", S.root(HERE) is None or os.path.isfile(os.path.join(os.path.dirname(HERE), "2 Open Stand-In.cmd")))
+ok("the source folder isn't", S.root(HERE) is None or os.path.isfile(os.path.join(os.path.dirname(HERE), S.START)))
 before, keep = tree(top), os.path.join(X, "keep")
 with open(os.path.join(top, "Stand-In", "ui", "style.css"), "rb"):  # Windows won't replace a file that is open like this
     try:

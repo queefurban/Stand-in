@@ -516,8 +516,9 @@ class Converter:
                     err = "The fur coat wasn't finished. Details are in the log."
                 else:
                     rep["fur"] = dict(rep.get("fur") or {}, hairs=facts["hairs"], coat=True)
-                    if os.path.isfile(os.path.join(out, "coat", "coat_e.tex")):
-                        os.replace(os.path.join(out, "coat", "coat_e.tex"), os.path.join(out, "model_coat_e.tex"))
+                    for e in ("_e", "_wet1", "_wet2", "_wet3"):
+                        if os.path.isfile(os.path.join(out, "coat", "coat" + e + ".tex")):
+                            os.replace(os.path.join(out, "coat", "coat" + e + ".tex"), os.path.join(out, "model_coat" + e + ".tex"))
                     os.remove(os.path.join(out, "coat_hairs.npz"))
             if self.stopped:
                 err = "Stopped."
@@ -825,7 +826,7 @@ class Handler(BaseHTTPRequestHandler):
                 return self.send_file(p)
             return self.reply(404, dict(error="Not found."))
         if path != "/" and not self.allowed(q):  # the empty page is the program's own; F5 loads it again without the secret, which the window still has
-            return self.reply(403, dict(error="Open Stand-In with Stand-In.cmd."))
+            return self.reply(403, dict(error='Open Stand-In with "2 Open Stand-In".'))
         try:
             if path == "/":
                 csp = "default-src 'self'; script-src 'self' 'sha256-%s'; img-src 'self' blob: data:; connect-src 'self' blob: data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'"
@@ -1175,7 +1176,8 @@ class Handler(BaseHTTPRequestHandler):
             except BaseException:
                 i.undo(target)   # never the avatar without its fur, or another avatar's fur on it
                 raise
-        return dict(result=r | dict(left_out=less, added_vise=bool(added)), **state())
+            still = gameplay_presets.on_install(lib.dir(aid), aid, target, i, avatar_mod().installed)
+        return dict(result=r | dict(left_out=less, added_vise=bool(added), no_effects=still), **state())
 
     def events(self):
         """One open line per window: tells it when something changed, and tells this program the window is still there."""
@@ -1264,8 +1266,21 @@ def start_again(port, swap, version, note):
     go(note)
 
 
+def tidy():
+    """Releases up to 2.4.0 started with .cmd files. An update leaves them behind: they go once the programs that replace them are there."""
+    top = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+    for n in ("1 Install the avatar mod", "2 Open Stand-In", "3 Report a problem"):
+        old = os.path.join(top, n + ".cmd")
+        try:
+            if os.path.isfile(os.path.join(top, n + ".exe")) and os.path.isfile(old) and os.path.getsize(old) < 2000:
+                os.remove(old)
+        except OSError:
+            pass
+
+
 def serve():
     global last_seen
+    tidy()
     for n in os.listdir(LIB):  # half-finished uploads of an earlier start
         if re.fullmatch(r"upload_[0-9a-f]{12}\.tmp", n):
             os.remove(os.path.join(LIB, n))

@@ -647,7 +647,7 @@ const list = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)
 const LEGS = { standard: 'Standard bones', 'separate leg bones': 'Separate leg bones, handled' };
 
 // ---------------------------------------------------------------- detailed fur
-const FUR_DEFAULT=Object.freeze({amount:0,mode:'auto',parts:{},length:1,width:1,lift:1,messy:1,face:1,body:1,limbs:1,tail:1});
+const FUR_DEFAULT=Object.freeze({amount:0,mode:'auto',parts:{},length:1,width:1,lift:1,messy:1,face:1,body:1,limbs:1,tail:1,sway:1,soft:1});
 const FUR_KIND={eyes:'eyes',mouth:'mouth or teeth',nose:'nose',claws:'claws or hooves',horns:'horns',pads:'paw pads',clothes:'clothes',gear:'accessory',private:'left out',clear:'see-through',hair:'already hair',wings:'wing or feathers',fur:'fur',tufts:'modelled fluff',body:'most of the body',unsure:'not sure',loose:'no bones'};
 const COAT_MOST=296000,COAT_PER_CM2=16; // a coat of its own: as dense as the best one made by hand
 function furConfig(){return {...structuredClone(FUR_DEFAULT),...A?.settings?.fur};}
@@ -669,6 +669,8 @@ function furView(){
  const chains=A.swing_from?[]:A.info.chains.map(c=>({id:c.id,joints:c.joint_nodes,tails:c.joint_tails,kind:A.settings.chains[c.id]?.as||['tail','ears','hair','whiskers','wings'][c.kind]}));
  stage.growFur({fur:{...f,parts,mode:undefined},kinds,chains,height:A.info.height});
 }
+const furTry={wind:0,wet:0};
+function furSway(){const f=furConfig();stage.swayFur?.({sway:f.sway,soft:f.soft,...furTry});}
 function furSaid(p){
  if(p===null)return furView();
  furStatus(false);
@@ -685,6 +687,7 @@ function setFurPart(id,v,label='fur on a part'){
 }
 function furStatus(draw=true){
  if(draw)furView();
+ if(A&&stage)furSway();
  if(!$('#furEditor')||!A)return;
  const f=furConfig(),b=A.builds?.[A.settings.target],est=$('#furEstimate'),actual=$('#furActual');
  $('#furState').textContent=f.amount?f.amount+' %':'Off';
@@ -727,6 +730,17 @@ function drawFur(){
      c.onchange=()=>{if(!onAvatar(id))return;setFurPart(p.id,c.checked?1:0);drawFur();};
      list.append(make('label',{},c,make('span',{textContent:name,title:name}),make('small',{textContent:FUR_KIND[furGuess(p.id)[1]]||''})));
    }
+   // the last two only try it out in the 3D view, they aren't settings of the avatar
+   const test=(k,label,max,step,format)=>{
+     const r=make('input',{type:'range',min:0,max,step,value:furTry[k]}),o=make('output',{textContent:format(furTry[k])});r.setAttribute('aria-label',label);
+     r.oninput=()=>{furTry[k]=+r.value;o.textContent=format(furTry[k]);r.setAttribute('aria-valuetext',format(furTry[k]));furSway();};
+     return make('label',{className:'fur-slider'},make('span',{textContent:label}),o,r);
+   };
+   const moving=make('details',{className:'fur-advanced',open:drawFur.moving!==false},make('summary',{textContent:'Movement'}),
+     slider('sway','How strongly it moves',0,1.5,.05,x=>x?pct(x):'Off'),slider('soft','Softness',.5,2,.05,pct),
+     make('h4',{textContent:'Try it on the model'}),test('wind','Wind',1.5,.05,x=>x?pct(x/1.5):'Off'),test('wet','Water',3,1,x=>['Dry','Damp','Wet','Soaked'][x]),
+     make('p',{className:'small',textContent:'In the game the weather, water and the body itself move the fur. Pick a movement under Preview samples, below the model, to see it swing.'}));
+   moving.ontoggle=()=>{if(moving.isConnected)drawFur.moving=moving.open;};
    const more=make('details',{className:'fur-advanced',open:drawFur.open===true},make('summary',{textContent:'Advanced settings'}),
      slider('length','Length',.4,2,.05,pct),slider('width','Thickness of a hair',.5,2,.05,pct),slider('lift','Stands off the body',0,2,.05,pct),slider('messy','Messiness',0,2,.05,pct),
      make('h4',{textContent:'Length by region'}),slider('face','Face',0,2,.05,pct),slider('body','Chest, back and belly',0,2,.05,pct),slider('limbs','Arms and legs',0,2,.05,pct),slider('tail','Tail',0,2,.05,pct));
@@ -744,7 +758,7 @@ function drawFur(){
    more.ontoggle=()=>{if(more.isConnected)drawFur.open=more.open;};
    const reset=make('button',{className:'plain',textContent:'Reset fur'});
    reset.onclick=()=>{if(!onAvatar(id))return;setFur(structuredClone(FUR_DEFAULT),{label:'reset fur'});drawFur();};
-   body.push(list,more,reset);
+   body.push(list,moving,more,reset);
  }
  root.replaceChildren(...body,make('p',{id:'furActual',className:'small'}));
  furStatus();
@@ -1532,7 +1546,7 @@ $('#install').onclick = guard(async () => {
   busy(null);
   take(r);lab?.reloadGameplay();
   const less = r.result.left_out;
-  toast(`Installed. Start the game, play as ${NAME[t]} and press F2.` + (r.result.added_vise ? ' VISE, which the fur needs, was added to your launcher.' : '') + (less.length ? ` Your avatar mod is older and leaves out: ${less.join(', ')}.` : ''), less.length > 0);
+  toast(`Installed. Start the game, play as ${NAME[t]} and press F2.` + (r.result.added_vise ? ' VISE, which the fur needs, was added to your launcher.' : '') + (less.length ? ` Your avatar mod is older and leaves out: ${less.join(', ')}.` : '') + (r.result.no_effects ? ` Wind and wetness are not on: ${r.result.no_effects}` : ''), less.length > 0 || !!r.result.no_effects);
 });
 $('#remove').onclick = guard(async () => {
   if (!await ask(`Remove ${A.name}?`, 'The copy in this library and everything made from it go to the Recycle Bin. Your original VRM file isn\'t touched.', 'Remove')) return;

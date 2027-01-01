@@ -218,6 +218,7 @@ export class Stage {
       const advance=mp?.clip && mp.clip!=='idle' ? mp.playing : this.expressionPreview?.state ? this.expressionPreview.isPlaying() : true;
       if(wind?.tick(t,advance)) this.draw();
       if (this.portraitDirty) this.paintFrame();
+      if (this.fur.hairs.length) { this.model?.updateMatrixWorld(true); if (this.fur.step(t)) this.draw(); }
       this.r.render(this.scene, this.cam);
       // Intersect exactly the pose/camera that was just rendered, not stale skin bounds.
       const pending=this.pendingPick;this.pendingPick=null;
@@ -675,6 +676,8 @@ export class Stage {
     const cutName = Object.entries(this.cut).map(([p, l]) => p + ':' + l.size + ':' + [...l].reduce((a, t) => (a * 31 + t) | 0, 7)).join();
     this.fur.want(this, { ...what, nodes: this.previewNodes, humanoid: this.humanoid, hidden: [...this.hidden], cut: this.cut, cutName });
   }
+  // Moving fur: sway and soft are the avatar's settings, wind and wet only try it out here.
+  swayFur(what) { Object.assign(this.fur.sway, what); this.draw(); }
   async builtFur(url) {
     const mine = this.loads;
     return this.kind === 'build' && this.meshes.length === 1 && this.fur.built(url, this.meshes[0], () => mine === this.loads);

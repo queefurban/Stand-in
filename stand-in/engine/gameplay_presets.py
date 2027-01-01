@@ -296,6 +296,17 @@ def _atomic(path,new,check,before=None):
             except OSError:pass
     return bak.name if bak else None
 
+def on_install(directory,aid,role,i,mod):
+    """Install puts the avatar's wind, wetness and face settings into the game by itself. An avatar without saved ones gets the recommended ones.
+    Never a reason to call a finished install failed: returns None when they are in, else why not."""
+    try:
+        shot=snapshot(directory,aid,role,i,mod)
+        if not shot["values"]: shot=change(directory,aid,dict(target=role,action="save",revision=shot["revision"],values=RECOMMENDED.copy()),i,mod)
+        if not shot["runtime"]["canApply"]: return shot["runtime"]["reason"] or shot["runtime"]["blocked"] or "They can't be applied here."
+        change(directory,aid,dict(target=role,action="apply",revision=shot["revision"],runtimeRevision=shot["runtime"]["revision"]),i,mod)
+    except InstallError as e: return str(e)
+    except (OSError,ValueError,KeyError,TypeError,AttributeError): return "The game's settings file could not be changed."
+
 def change(directory,aid,d,i,mod):
     role=d.get("target");action=d.get("action"); local=_local(directory,aid,role);p,raw,data,revision,owner=local
     if d.get("revision")!=revision:fail("This library preset has changed. Reopen it before saving.")

@@ -13,7 +13,7 @@ before(async()=>{
   const ep=uri(read('preview-expression.js').replace("from 'three'","from "+JSON.stringify(tu)));
   ({ExpressionPreview}=await import(ep));
   const mo=uri(read('preview-motion.js').replace("from 'three'","from "+JSON.stringify(tu)));
-  const fu=uri(read('preview-fur.js').replace("from 'three'","from "+JSON.stringify(tu)));
+  const fu=uri(read('preview-fur.js').replace("from 'three'","from "+JSON.stringify(tu)).replace("from '/ui/fur-sway.js'","from "+JSON.stringify(uri(read('fur-sway.js')))));
   const stage=read('stage.js').replace("from 'three'","from "+JSON.stringify(tu))
     .replace("from '/ui/preview-fur.js'","from "+JSON.stringify(fu))
     .replace("from '/ui/preview-motion.js'","from "+JSON.stringify(mo))

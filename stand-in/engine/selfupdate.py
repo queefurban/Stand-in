@@ -20,7 +20,7 @@ import zipfile
 from install import InstallError, sha
 from updates import REPO
 
-APP, MOD, START = "Stand-In", "Avatar mod", "2 Open Stand-In.cmd"
+APP, MOD, START = "Stand-In", "Avatar mod", "2 Open Stand-In.exe"
 MOST = 200 << 20  # a release is about 5 MB
 AGAIN = " Nothing was changed. Try again, or download it from the releases page yourself."
 

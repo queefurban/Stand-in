@@ -23,7 +23,7 @@ pub fn person()->&'static Person{&PEOPLE[WHO.load(SeqCst) as usize]}
 fn whose(kit:u64,suit:u64)->Option<u32>{PEOPLE.iter().position(|p|p.kit_state()==kit&&p.suit_state()==suit).map(|i|i as u32)}
 /// The module's word for the coat and the suit: are they a known pair? Then the coat in use is for that person.
 fn suit_known(kit:u64,suit:u64)->bool{whose(kit,suit).map(|i|WHO.store(i,SeqCst)).is_some()}
-fn clock()->u64{viper_rt::sys::now_ms ( )}
+pub fn clock()->u64{viper_rt::sys::now_ms ( )}
 
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub enum Denied{NoService,InvalidName,Mapping,Torn,Header,Stale,State,Owner,Changed}
@@ -491,11 +491,14 @@ fn put_hung(f:&mut [u64;SKIN_WORDS],hung:&[(u16,u16,u16)],on:bool){
  for (i,h) in hung.iter().enumerate(){f[SKIN_HANG+i/4]|=((h.2|h.0<<10) as u64)<<(16*(i%4));}
  f[SKIN_ASK]=hung.len() as u64;f[SKIN_ASK+1]=on as u64;
 }
+#[path="fur_wind.rs"] mod fur_wind;
+pub use fur_wind::{WindClock,WindSample};
+const _:()=assert!(fur_wind::START==SKIN_SHAPED+1&&fur_wind::END<=SKIN_HANG&&fur_wind::WORDS==SKIN_WORDS);
 /// The closures are only called when the coat of this very wearer asks.
 /// Whose body is this?
 pub fn person_of(model:u64)->Option<usize>{PEOPLE.iter().position(|p|p.model==model)}
 pub fn person_at(i:usize)->&'static Person{&PEOPLE[i]}
-pub fn publish_skin(who:usize,source:usize,skel:usize,roles:impl FnOnce()->Option<[u16;ROLES.len()]>,turns:impl FnOnce(&[u16])->Vec<(u16,[f32;12])>,shapes:impl FnOnce()->Option<[f32;SHAPES]>,hang:impl FnOnce(&[u16])->(Vec<(u16,u16,u16)>,bool))->Reply{
+pub fn publish_skin(who:usize,source:usize,skel:usize,wind:WindSample,wet:u8,roles:impl FnOnce()->Option<[u16;ROLES.len()]>,turns:impl FnOnce(&[u16])->Vec<(u16,[f32;12])>,shapes:impl FnOnce()->Option<[f32;SHAPES]>,hang:impl FnOnce(&[u16])->(Vec<(u16,u16,u16)>,bool))->Reply{
  let Ok(m)=Mapping::<SKIN_WORDS>::open_access(SKIN_LINE[who].0,SKIN_LINE[who].1,6) else{return Reply::default()};
  let w=unsafe{core::slice::from_raw_parts(m.ptr,SKIN_WORDS)};
  if source==0||w[SKIN_WORDS-1].load(SeqCst)!=source as u64{return Reply::default()}
@@ -505,6 +508,7 @@ pub fn publish_skin(who:usize,source:usize,skel:usize,roles:impl FnOnce()->Optio
  let back=Reply{carried:w[SKIN_CARRIED].load(SeqCst),list};
  let before=w[0].load(SeqCst);
  if before&1!=0||before>u64::MAX-2||w[0].compare_exchange(before,before+1,SeqCst,SeqCst).is_err(){return back}
+ fur_wind::put(&mut f,wind,before+2,wet);
  for i in 1..SKIN_END{w[i].store(f[i],SeqCst)}
  w[0].store(before+2,SeqCst);
  static SAID:[AtomicU64;2]=[AtomicU64::new(u64::MAX),AtomicU64::new(u64::MAX)];

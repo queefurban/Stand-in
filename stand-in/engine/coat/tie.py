@@ -1,15 +1,16 @@
 """Dense coat, step 3: every hair moves exactly as the avatar's own skin under its root.
 py tie.py <work folder> <hairs.npz> <jason|lucia>   package/additem-* -> tied/additem-*, and bones.json
 In place only: weights, bone numbers and bone lists change."""
-import sys, json, hashlib, shutil, struct, ast, re
+import os, sys, json, hashlib, shutil, struct, ast, re
 import numpy as np
 from pathlib import Path
 H = Path(__file__).resolve().parent; sys.path.insert(0, str(H))
 from geoms import geoms
 from rhash import joaat
 from widen import widen
-import person, shapes
-LIST, PARTS = 114, 64   # bones in a coat's list (more was never tried in the game), moving parts the drawing module takes
+import person, shapes, tips
+TIPS = lambda free: min(28, max(10, free - 28))   # bones kept for hair tips that move; face and breathing get theirs first
+LIST, PARTS = int(os.environ.get("STANDIN_COAT_BONES", 140)), 64   # bones in a coat's list (140 played on 12-31, more never tried in the game), moving parts the drawing module takes
 SHA = lambda b: hashlib.sha256(b).hexdigest()
 
 
@@ -23,7 +24,7 @@ def main():
     print("skin joints", len(names), "| swinging joints under the fur", len(need), "of", S.shape[1], "| finger share of the hairs max %.2f, hairs over 5 %%: %d" % (F.sum(1).max(), (F.sum(1) > .05).sum()))
     print("  kinds", {k: sum(joints[j]["kind"] == k for j in need) for k in sorted({joints[j]["kind"] for j in need})}, "keys", sorted(joints[0]))
     ids = [SKIN[n] for n in names]; fing = [k for k in range(F.shape[1]) if F[:, k].max() > .004]; pool = FREE + [b for b in person.leaves(who) if b not in FREE and b not in ids]
-    ch = [c for c in z["channels"].tolist() if c] if "channels" in z else []; move = 0 if not ch else 9 + (12 if len(ch) > 1 else 0)
+    ch = [c for c in z["channels"].tolist() if c] if "channels" in z else []; move = 14 + (0 if not ch else 9 + (12 if len(ch) > 1 else 0))
     room = min(LIST - len(set(ids)) - move, PARTS) - len(fing); folded = 0
     while len(need) > room:   # too many: the one that matters least goes with the joint it hangs on
         j = need.pop(); p = joints[j]["parent"]; folded += 1; S = S.copy(); full_p = p if isinstance(p, int) and p in need else None
@@ -36,8 +37,14 @@ def main():
     for j, b in zip(need, free_s): full[:, col[b]] += S[:, j]
     for j, b in zip(fing, free_f): full[:, col[b]] += F[:, j]
     full /= full.sum(1, keepdims=True)
-    add, rows = shapes.share(full, used, z["shape"].astype(float), ch, min(LIST - len(used), 48)) if ch else (np.zeros((len(full), 0)), [])
-    mine = [b for b in pool if b not in used][:len(rows)]; assert len(mine) == len(rows); full, used = np.concatenate([full, add], 1), used + mine
+    add, rows = shapes.share(full, used, z["shape"].astype(float), ch, min(LIST - len(used) - TIPS(LIST - len(used)), 48)) if ch else (np.zeros((len(full), 0)), [])
+    mine = [b for b in pool if b not in used][:len(rows)]; assert len(mine) == len(rows); own = len(used); full, used = np.concatenate([full, add], 1), used + mine
+    sway, soft = (float(z[k]) if k in z else 1.0 for k in ("sway", "soft")); C3 = z["C"].astype(float).reshape(-1, 3, 3); take, moving, anchor = tips.choose(full[:, :own], used[:own], C3, z["n"].astype(float), min(28, LIST - len(used)))
+    for e in moving: e.update(fwd=e["fwd"] * min(1, sway), back=e["back"] * sway, side=e["side"] * sway, hz=3 / soft)
+    mine_t = [b for b in pool if b not in used][:len(moving)]; assert len(mine_t) == len(moving); take *= full[np.arange(len(full)), anchor][:, None]
+    full = np.concatenate([full, np.zeros((len(full), len(moving)))], 1); used = used + mine_t; end = full.astype(np.float32)   # of the tips
+    end[:, len(used) - len(moving):] = take; end[np.arange(len(end)), anchor] -= take.sum(1); end = end.clip(0)
+    weights = lambda i: np.where((i % 3 == 2)[:, None], end[i // 3], full[i // 3])
     print("bones", len(used), "of them breathing and face", len(mine))
     lod = np.load(root / "sources/lod.npz"); C = z["C"].astype(float).reshape(-1, 3)
     key = lambda p: np.rint(p * 5000).astype(np.int64)
@@ -60,7 +67,7 @@ def main():
         g0 = 16 + (len(b) - 16 - len(Rz.gfx)); far, L1, cut, seen = 0, [], [], []
         for g in G:
             i = match(C, g["pos"]); tol = rounding(g["pos"]); d = np.linalg.norm(C[i] - g["pos"], axis=1); far = max(far, d.max()); assert len(np.unique(i)) == len(i) and d.max() < tol, (d.max(), tol); r = i // 3; seen.append(np.unique(r))
-            m = g["W"].shape[1]; X = full[r]; o = np.argsort(-X, 1, kind="stable")[:, :m]; w = np.take_along_axis(X, o, 1); cut.append(1 - w.sum(1)); w /= w.sum(1, keepdims=True)
+            m = g["W"].shape[1]; X = weights(i); g["i"] = i; o = np.argsort(-X, 1, kind="stable")[:, :m]; w = np.take_along_axis(X, o, 1); cut.append(1 - w.sum(1)); w /= w.sum(1, keepdims=True)
             q = np.floor(w * 255).astype(int); rest = 255 - q.sum(1); fr = np.argsort(-(w * 255 - q), 1)
             for t in range(m): np.add.at(q, (np.arange(len(q)), fr[:, t]), (rest > t).astype(int))
             oo = np.argsort(-q, 1, kind="stable"); q = np.take_along_axis(q, oo, 1); o = np.take_along_axis(o, oo, 1); assert (q.sum(1) == 255).all(); jj = at[o]; jj[q == 0] = 0
@@ -72,15 +79,15 @@ def main():
         G2 = geoms(str(f))[0]; off = []
         for g, g1 in zip(G2, G):   # read back: every point of every hair against the skin
             M = np.zeros((g["nv"], n)); [np.add.at(M, (np.arange(g["nv"]), g["J"][:, a]), g["W"][:, a] / 255.) for a in range(g["W"].shape[1])]
-            if rows: off.append(np.linalg.norm(np.tensordot(M[:, at][:, -len(rows):], np.stack([x[1] for x in rows]), (1, 0))[:, [shapes.FACE.index(c) for c in ch]] - z["shape"][g1["r"]], axis=2).max(1) * 1000)
-            E = np.zeros_like(M); E[:, at] = full[g1["r"]]; L1.append(abs(M - E).sum(1)); assert list(g["pal"]) == new
+            if rows: off.append(np.linalg.norm(np.tensordot(M[:, at][:, own:own + len(rows)], np.stack([x[1] for x in rows]), (1, 0))[:, [shapes.FACE.index(c) for c in ch]] - z["shape"][g1["r"]], axis=2).max(1) * 1000)
+            E = np.zeros_like(M); E[:, at] = weights(g1["i"]); L1.append(abs(M - E).sum(1)); assert list(g["pal"]) == new
         if off: print("    breathing and face off by at most (mm, full share): median %.2f, 99 %% %.2f, worst %.2f" % tuple(np.percentile(np.concatenate(off), (50, 99, 100))))
         L1, cut = np.concatenate(L1), np.concatenate(cut); pts = sum(g["nv"] for g in G)
         man = man.replace(SHA(ob), SHA(bytes(b)))
         print("%-4s lists %d, points %d all paired once, place off %.4f mm at most | weights off: median %.4f, 99 %% under %.4f, most %.4f | cut %.3f most" % (s or "base", lists, pts, far * 1000, np.median(L1), np.percentile(L1, 99), L1.max(), cut.max()))
     hi = np.unique(np.concatenate(seen)) if 0 else None
     (out / "manifest.txt").write_text(man, newline="")
-    (root / "bones.json").write_text(json.dumps(dict(skin={n: SKIN[n] for n in names}, swing=[dict(joint=int(j), bone=b, kind=joints[j]["kind"], anchor=joints[j]["anchor"], share=float(cover[j])) for j, b in zip(need, free_s)], fingers=[dict(joint=int(j), bone=b) for j, b in zip(fing, free_f)], shifts=[dict(bone=int(b), on=int(a), at=s.tolist()) for b, (a, s) in zip(mine, rows)], list=new), indent=1))
+    (root / "bones.json").write_text(json.dumps(dict(skin={n: SKIN[n] for n in names}, swing=[dict(joint=int(j), bone=b, kind=joints[j]["kind"], anchor=joints[j]["anchor"], share=float(cover[j])) for j, b in zip(need, free_s)], fingers=[dict(joint=int(j), bone=b) for j, b in zip(fing, free_f)], shifts=[dict(bone=int(b), on=int(a), at=s.tolist()) for b, (a, s) in zip(mine, rows)], tips=[dict(e, bone=int(b), mid=e["mid"].tolist(), lay=e["lay"].tolist(), wet=e["wet"].tolist()) for b, e in zip(mine_t, moving)], list=new), indent=1))
     print("DONE", out)
 
 

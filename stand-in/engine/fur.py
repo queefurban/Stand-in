@@ -397,21 +397,51 @@ def flow(sk):
     return f
 
 
+def left_by_blink(a, sk, at, most=0.006):
+    """Which of the triangles `at` have no skin within `most` metres of their place while the eyes are shut?"""
+    from mathutils.bvhtree import BVHTree
+    P, mid = a.P + a.blink, sk.mid[at]
+    lo, hi = mid.min(0) - 0.03, mid.max(0) + 0.03
+    T = a.T[((P[a.T] > lo) & (P[a.T] < hi)).all(2).any(1)]
+    if not len(T):
+        return np.ones(len(at), bool)
+    tree = BVHTree.FromPolygons(P.tolist(), T.tolist(), all_triangles=True)
+    return np.array([tree.find_nearest(p, most)[0] is None for p in mid.tolist()])
+
+
 def cavities(sk, on):
     """0 inside mouth, nostrils, ears' depths, folds and under clothes, 1 in the open: how much of what lies above is free."""
     a = sk.a
     out = np.ones(len(a.T))
+    # a mane, hair or ear that swings away shows the skin under it: on skin that stays it only counts when it lies right on top
+    swing = [i for i, j in enumerate(a.joints) if j["kind"] not in (5, 6)] if a.S.shape[1] else []   # not the jaw and the eyes: the inside of the mouth stays bare
+    loose = a.S[:, swing].sum(1)[a.T].mean(1) if swing else np.zeros(len(a.T))
+    lies = loose < 0.2
+
+    def look(i, o, d, far, close=0.0):
+        """The nearest thing in the way; one that swings off skin that stays counts only up to `close`."""
+        gone = 0.0
+        for _ in range(12):
+            x, j = sk.ray(o + d * gone, d, far - gone)
+            if j < 0:
+                return np.inf
+            if not (lies[i] and loose[j] > 0.5 and gone + x > close):
+                return gone + x
+            gone += x + 0.0002
+            if gone >= far:
+                return np.inf
+        return np.inf
     # five looks: straight out and four tilted ones
     for i in np.nonzero(on)[0]:
         n = sk.fn[i]
         s = unit(np.cross(n, [0.3, 0.5, 0.8]))
         t = np.cross(n, s)
         o = sk.mid[i] + n * 0.0006
-        near = sk.ray(o, n, 0.05)[0]
+        near = look(i, o, n, 0.05, 0.003)
         if near < 0.012:
             out[i] = 0
             continue
-        hit = sum(sk.ray(o, unit(n * 0.6 + d), 0.03)[0] < 0.03 for d in (s, -s, t, -t)) + (near < 0.05)
+        hit = sum(look(i, o, unit(n * 0.6 + d), 0.03) < 0.03 for d in (s, -s, t, -t)) + (near < 0.05)
         out[i] = 1 - hit / 5
     return out
 
@@ -468,17 +498,22 @@ def bare(sk, part, furry, ids, kinds, eye_mid, log, picked):
         close = np.nonzero((head > 0.3) & (m > 0) & furry)[0]
         d = np.full(n, 1.0)
         d[close] = [kd.find(sk.mid[i])[2] for i in close]
-        off(d < 0.006, "the rims of the eyes")
-        m[(d < 0.020) & (m > 0)] *= 0.6 + 0.4 * st((d[(d < 0.020) & (m > 0)] - 0.006) / 0.014)
-        sk.eye_far = d
+        off(d < 0.0025, "the rims of the eyes")
+        near = (d < 0.030) & (m > 0)   # short at the rim, full length 3 cm away: nothing hangs over the eye
+        m[near] *= 0.3 + 0.7 * st((d[near] - 0.0025) / 0.0275)
+        sk.eye_far, sk.eye_near = d, lambda p: kd.find(p)[2]
     else:
         sk.eye_far = np.full(n, 1.0)
     if a.blink is not None:
-        # many faces move cheeks and tufts a little in a blink: those keep their fur, only the lids lose it
+        # The hairs stay where they are in a blink. Most lids only slide along under them: that keeps its fur. Bare is what
+        # has no skin under it any more once the eye is shut.
         moves = np.linalg.norm(a.blink, axis=1)[a.T].max(1)
-        lids = (moves > 0.004) & ((sk.eye_far < 0.030) | (not len(pts)))
+        lids = (moves > 0.004) & ((sk.eye_far < 0.030) | (not len(pts)) | (moves > 0.012)) & (m > 0) & furry
+        cand = np.nonzero(lids)[0]
+        if len(cand):
+            lids[cand] = left_by_blink(a, sk, cand)
         log("fur: a blink moves %.0f cm2 by over 4 mm, %.0f by over 12 mm, %.0f of it at the eyes" % tuple(sk.area[x & furry].sum() * 1e4 for x in (moves > 0.004, moves > 0.012, lids)))
-        off(lids | (moves > 0.012), "the eyelids")
+        off(lids, "the eyelids")
     # nose: the tip of the snout, and what has its colour around it
     col = sk.color(a.UV[a.T].mean(1))
     tone = lambda c: np.stack([c.sum(-1) / 3 * 0.8, c[..., 0] - c[..., 1], c[..., 1] - c[..., 2]], -1)
@@ -522,7 +557,12 @@ def bare(sk, part, furry, ids, kinds, eye_mid, log, picked):
     off(thin & ~np.isin(part, [i for i, x in enumerate(ids) if x in picked]), "wings")
     kinds3 = [i for i, j in enumerate(a.joints) if j["kind"] == 3]
     if kinds3:
-        off(a.S[:, kinds3].sum(1)[a.T].max(1) > 0.3, "whiskers")
+        # a whisker is a piece of its own or thin; the skin around its root moves along a bit and keeps its fur
+        sh = a.S[:, kinds3].sum(1); hair = (sh[a.T].max(1) > 0.3) & furry & (m > 0)
+        alone = (np.bincount(piece, sh > 0.3, k) / np.maximum(np.bincount(piece, minlength=k), 1) > 0.5)[piece[a.T[:, 0]]]
+        for i in np.flatnonzero(hair & ~alone):
+            hair[i] = sk.ray(sk.mid[i] - sk.fn[i] * 0.0003, -sk.fn[i], 0.02)[0] < 0.005
+        off(hair, "whiskers")
     tot = float(sk.area[furry].sum())
     log("fur: left bare: " + (", ".join(f"{k} {v * 1e4:.0f} cm2" for k, v in sorted(why.items(), key=lambda x: -x[1])) or "nothing") + f" of {tot * 1e4:.0f} cm2")
     return m, {k: round(v * 1e4) for k, v in why.items()}

@@ -89,7 +89,7 @@ Only convert avatars that are yours or whose license allows changes.
 ## Install Stand-In
 
 1. Unzip it into a folder of your choice, not into the game folder.
-2. Double-click **Stand-In.cmd**. If Windows warns about it, choose **More info**, then **Run anyway**.
+2. Double-click **2 Open Stand-In**. If Windows warns about it, choose **More info**, then **Run anyway**.
 3. If the top right says the game folder wasn't found, open **Settings** and enter your game folder: the one that has `game_scarlett_master.exe` and `mods` in it. If you picked the folder in the mod's installer, Stand-In uses the same one by itself.
 
 Your avatars and settings are kept in `Stand-In library` in your user folder, apart from the program.

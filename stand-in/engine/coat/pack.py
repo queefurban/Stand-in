@@ -35,6 +35,8 @@ def main():
     for n, b in B["skin"].items(): body.setdefault(b, role[n])
     for e in B.get("shifts", []):   # breathing and face: go with a moving part (1) or a body bone (0)
         on = e["on"] in parts; lines.append("shift %d %d %d %s" % (e["bone"], parts.index(e["on"]) if on else body[e["on"]], on, " ".join("%.6g" % v for p in e["at"] for v in p)))
+    for e in B.get("tips", []):   # hair tips that move
+        on = e["on"] in parts; lines.append("tip %d %d %d %s" % (e["bone"], parts.index(e["on"]) if on else body[e["on"]], on, " ".join("%.6g" % v for v in [*e["mid"], *e["lay"], *e["wet"], e["fwd"], e["back"], e["side"], e["hz"]])))
     (job / "coat.sif").write_text("\n".join(lines + ["end", ""]), newline="\n"); print("moving parts %d (%d swinging, %d finger joints) picture %s breathing and face %d -> %s" % (len(B["swing"]) + len(B["fingers"]), len(B["swing"]), len(B["fingers"]), key, len(B.get("shifts", [])), job))
 
 

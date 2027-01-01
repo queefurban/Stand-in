@@ -782,12 +782,15 @@ inline constexpr Role roleOfLucia[roles]={
 // Filled once from the coat's data file, before the coat is made (garment_studio/private_coat_data.hpp).
 inline constexpr int extras=64,shifts=48,shapes=36,carriers=96;
 struct Shift {int bone,anchor;bool onExtra;float at[36][3];};
+// A patch of hair tips: its bone goes with its anchor plus a push. Bind space, metres.
+inline constexpr int tips=32;
+struct Tip {int bone,anchor;bool onExtra;float mid[3],lay[3],wet[3],fwd,back,side,hz;};
 // Place in `bone` of a bone by its number, and whether no other bone of the list hangs on it.
 struct Places {short at[1024];bool leaf[1024];};
 inline constexpr Places placesIn(const Bone (&bone)[bones]){Places t{};for(auto& x:t.at)x=-1;for(int i=0;i<bones;++i){t.at[bone[i].index]=short(i);t.leaf[i]=true;}for(int i=0;i<bones;++i)if(bone[i].parent>=0)t.leaf[bone[i].parent]=false;return t;}
 // One set of tables for each character, filled once and then only read. Every pose job and every check says whose it works with (`Use`);
 // without that it is the character whose coat is in use on the script thread.
-struct Tables {Bone bone[bones]{};Role role[roles]{};Places placeOf{};Extra extra[extras]{};Shift shift[shifts]{};int extraCount=0,shiftCount=0;};
+struct Tables {Bone bone[bones]{};Role role[roles]{};Places placeOf{};Extra extra[extras]{};Shift shift[shifts]{};Tip tip[tips]{};int extraCount=0,shiftCount=0,tipCount=0;};
 inline Tables tables[2]{};inline int mainTables=0;inline thread_local int tablesHere=-1;
 inline Tables& at_(){return tables[tablesHere<0?mainTables:tablesHere];}
 struct Use {int was;explicit Use(int person):was(tablesHere){tablesHere=person;}~Use(){tablesHere=was;}Use(const Use&)=delete;Use& operator=(const Use&)=delete;};
@@ -800,8 +803,8 @@ template<class T,int N,T (Tables::*M)[N]> struct Row_ {
 };
 template<int Tables::*M> struct Count_ {constexpr Count_()=default;operator int() const {return at_().*M;}int operator=(int v) const {return at_().*M=v;}};
 inline constexpr Row_<Bone,bones,&Tables::bone> bone{};inline constexpr Row_<Role,roles,&Tables::role> role{};
-inline constexpr Row_<Extra,extras,&Tables::extra> extra{};inline constexpr Row_<Shift,shifts,&Tables::shift> shift{};
-inline constexpr Count_<&Tables::extraCount> extraCount{};inline constexpr Count_<&Tables::shiftCount> shiftCount{};
+inline constexpr Row_<Extra,extras,&Tables::extra> extra{};inline constexpr Row_<Shift,shifts,&Tables::shift> shift{};inline constexpr Row_<Tip,tips,&Tables::tip> tip{};
+inline constexpr Count_<&Tables::extraCount> extraCount{};inline constexpr Count_<&Tables::shiftCount> shiftCount{};inline constexpr Count_<&Tables::tipCount> tipCount{};
 inline void useBones(bool lucia){mainTables=lucia;}
 inline const bool tablesFilled=[]{
     std::memcpy(tables[0].bone,boneOfJason,sizeof boneOfJason);std::memcpy(tables[0].role,roleOfJason,sizeof roleOfJason);tables[0].placeOf=placesIn(boneOfJason);

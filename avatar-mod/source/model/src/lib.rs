@@ -5936,6 +5936,7 @@ fn apply_live_toml(s: &mut FrontendState, g: &Game<'_>, text: &str) {
     viper::native_mesh::NATIVE_CLOTH_SKIN.store(get_bool("native_cloth_light").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_HEAD_FOLD.store(get_bool("native_first_person").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_HEAD_FOLD_M.store(get("native_first_person_m").and_then(parse_f32).unwrap_or(0.24).clamp(0.05, 1.0).to_bits(), core::sync::atomic::Ordering::Relaxed);
+    viper::native_mesh::NATIVE_ONE_LIST.store(get_bool("native_one_list").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_FAR_COPY.store(get_bool("native_far_copy").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_DISTANCE_PROBE.store(get_bool("native_distance_probe").unwrap_or(false), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_FAR_SAFE.store(get_bool("native_far_safe").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);

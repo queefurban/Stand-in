@@ -1,4 +1,4 @@
-STAND-IN 2.4.0
+STAND-IN 2.5.0
 
 Play GTA VI with your own VRM avatar as Jason or Lucia, with real fur if it has some.
 This is an early version. It has only run on a few PCs so far, so expect rough edges.
@@ -52,6 +52,9 @@ HAD AN EARLIER VERSION?
   To change the look of an avatar with a normal map, adjust Normal map strength,
   then Convert and Install it again. 100% is original; 50% softens the detail.
 
+  New in 2.5.0: the fur MOVES, with the wind and with the body, and gets dark, heavy and
+  flat when it is wet. Try both on the 3D model first (Fur, Movement). The programs to
+  start are now .exe files. Convert and Install an avatar again to get the moving fur.
   New in 2.4.0: FUR. A coat of up to 296,000 real hairs for any avatar, in its own colours,
   that moves with the whole body. Jason and Lucia can each have one. There is nothing else
   to download: Stand-In puts what the fur needs (VISE and a small plugin) into your

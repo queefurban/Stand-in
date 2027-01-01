@@ -34,6 +34,19 @@ def preview(x, to):
             f.write(np.asarray(glow, np.uint8).tobytes())
 
 
+def wet_map(a, sk, part, furred, ids, kinds, n=128):
+    """How bright the skin's picture stays when soaked, percent, 128 x 128 places, top row first: dark under the fur, less on bare skin and clothes, eyes as they are."""
+    eyes = np.array([kinds.get(i) == "eyes" for i in ids] + [False])[part] | (sk.eye_far < 0.016)
+    v = np.where(eyes, 100, np.where(furred, 45, 68)).astype(np.uint8); k = 12
+    b = np.array([(i, j, k - i - j) for i in range(k + 1) for j in range(k + 1 - i)]) / k
+    out = np.zeros((n, n), np.uint8); some = np.flatnonzero(part >= 0)
+    for g in np.array_split(some, max(1, len(some) // 20000)):
+        uv = np.einsum("kc,tcd->tkd", b, a.UV[a.T[g]]); x = np.clip((uv * n).astype(int), 0, n - 1)
+        np.maximum.at(out, (x[..., 1], x[..., 0]), v[g][:, None].repeat(len(b), 1))
+    out[out == 0] = 68
+    return out
+
+
 def _grow(o, a, tex, out, want, strength, log):
     at, src, opt, kinds, ids = o["at"], o["src"], o["fur"], o["kinds"], o["src"]["ids"]
     a.J, a.W, _ = rig.top4(a.D)
@@ -51,12 +64,18 @@ def _grow(o, a, tex, out, want, strength, log):
         raise fur_choice.FurError("No part of this avatar is chosen for fur.")
     picked = set(ids) if opt["mode"] == "pick" else set()
     mask, why = fur.bare(sk, part, furry, ids, kinds, eye, log, picked)
+    wetmap = wet_map(a, sk, part, furry & (mask > 0), ids, kinds)
     lay = fur.flow(sk)
     L, G = fur.lengths(sk, {k: opt[k] for k in fur_choice.RANGES})
-    L = np.clip(L * 0.5 * np.clip(G, 0.25, 2.0), *LONG) * opt["length"]
-    w = dens * (mask > 0) * np.maximum(mask, 0.6) * sk.area * (G[a.T].mean(1) >= 0.05)
+    L = np.clip(L * 0.5 * np.clip(G, 0.25, 2.0), *LONG)
+    L = L + a.share("Head") * 0.0025 * np.clip(G, 0, 2) * fur.st((np.linalg.norm(a.P - sk.nose, axis=1) - 0.03) / 0.05)   # short on the snout only, or the face looks shaved
+    L = L * opt["length"]
+    w = dens * (mask > 0) * sk.area * (G[a.T].mean(1) >= 0.05)
     # skin that a coat, skirt or hood hides from every side gets no hairs: nobody sees them, others need them
-    solid = np.flatnonzero(~furry & (sk.area > 1e-10) & (part >= 0))
+    # (a mane or hair is no such cover: it swings off and the skin shows)
+    swing = [i for i, j in enumerate(a.joints) if j["kind"] not in (5, 6)] if a.S.shape[1] else []
+    mane = np.array([i in o.get("manes", ()) for i in ids] + [False])[part] & ((a.S[:, swing].sum(1)[a.T].mean(1) if swing else np.zeros(len(part))) > 0.5)
+    solid = np.flatnonzero(~furry & ~mane & (sk.area > 1e-10) & (part >= 0))
     if len(solid):
         from mathutils.bvhtree import BVHTree
         from mathutils import Vector
@@ -69,6 +88,12 @@ def _grow(o, a, tex, out, want, strength, log):
     want = min(want, int(18e4 * w.sum()))   # never denser than needed: it would only cost frame rate
     big = float(np.clip(np.sqrt(THICK * w.sum() * min(1, opt.get("amount", 100) / 100) / want), 1, 1.6)); L = L * big
     log("furry skin %.3f m2, %.1f hairs per cm2, hairs %.2f times as big" % (w.sum(), want / w.sum() / 1e4, big))
+    # the face is looked at from up close and has the shortest fur: more hairs there, most around the eyes, and those at the
+    # rim shorter, so none hangs into the eye. Only where they go: the size of the hairs comes from the whole coat above.
+    close = 1 - fur.st((sk.eye_far - 0.02) / 0.06)
+    face = w * (1 + 0.5 * a.share("Head")[a.T].mean(1) + 0.9 * close)
+    rim = 0.65 + 0.35 * fur.st((sk.eye_far - 0.0025) / 0.015)
+    log("face: %.0f of %.0f cm2 within 5 cm of the eyes" % (w[sk.eye_far < 0.05].sum() * 1e4, w.sum() * 1e4))
     lift, messy = float(np.clip(LIFT * opt["lift"], 0.07, 1.4)), 0.10 * opt["messy"]
     rng = np.random.default_rng(58)
     got, used, tries = [], [np.zeros(0, np.int64)] * 9, 0
@@ -77,7 +102,7 @@ def _grow(o, a, tex, out, want, strength, log):
         tries += 1
         n = int((want - sum(len(g["tri"]) for g in got)) * 1.12) + 200
         # evenly: one draw per equal slice of the skin, so no clumps and no holes
-        c = np.cumsum(w)
+        c = np.cumsum(face)
         tri = np.minimum(np.searchsorted(c, (np.arange(n) + rng.random(n)) / n * c[-1] * (1 - 1e-12)), len(w) - 1)
         u, v = np.sqrt(rng.random(n)), rng.random(n)
         bar = np.stack([1 - u, u * (1 - v), u * v], 1)
@@ -88,8 +113,11 @@ def _grow(o, a, tex, out, want, strength, log):
         nn[bad] = sk.fn[tri][bad]
         d = unit(mix(lay) + rng.normal(0, messy, (n, 3)))
         d = unit(d - nn * (d * nn).sum(1, keepdims=True))
-        ln = (L[T] * bar).sum(1) * rng.uniform(0.85, 1.12, n)
+        ln = (L[T] * bar).sum(1) * rng.uniform(0.85, 1.12, n) * rim[tri]
         dirn = d * np.cos(lift) + nn * np.sin(lift)
+        for i in np.flatnonzero(sk.eye_far[tri] < 0.012):   # no tip on the eye: the hair ends where it gets within 2 mm of it
+            far = [sk.eye_near(p[i] + dirn[i] * ln[i] * x) for x in (0.4, 0.7, 1.0)]
+            ln[i] *= 1.0 if far[2] > 0.002 else 0.7 if far[1] > 0.002 else 0.4
         side = np.cross(nn, d)
         wd = np.minimum(WIDE * big * opt["width"], 0.16 * ln)
         root = p - nn * SINK
@@ -133,7 +161,7 @@ def _grow(o, a, tex, out, want, strength, log):
     mix = lambda m: (m[x["tri"]] * x["bar"][..., None]).sum(1)
     x.update(body=mix(a.D).astype(np.float32), spring=mix(a.S).astype(np.float32), finger=mix(a.F).astype(np.float32), names=np.array(a.names), area=w.sum(),
              joints=np.array([repr({k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in j.items()}) for j in a.joints]),
-             P=a.P, T=a.T, UV=a.UV, N=a.N, w=w)
+             wetmap=wetmap, sway=float(opt.get("sway", 1.0)), soft=float(opt.get("soft", 1.0)), P=a.P, T=a.T, UV=a.UV, N=a.N, w=w)
     np.savez_compressed(out, **x)
     preview(x, os.path.join(os.path.dirname(out), "model_coatpreview.bin"))
     log("DONE hairs", len(x["tri"]), "length mm", np.round(np.percentile(x["ln"] * 1000, [1, 50, 99]), 2), "width mm", np.round(np.percentile(x["wd"] * 1000, [1, 50, 99]), 2), "colours", len(np.unique(x["rgb"], axis=0)))

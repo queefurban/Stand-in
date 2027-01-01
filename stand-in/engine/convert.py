@@ -1448,7 +1448,7 @@ def add_fur(v, a, at, fur, fur_from, by_id, mats, eye_mid, out, glb, log, streng
     if fur["coat"]:
         import coat_grow
         try:
-            n = coat_grow.grow(dict(a=a, at=at, src=fur_from, fur=fur, chosen=chosen, kinds=kinds, eye_mid=eye_mid), os.path.join(out, "model.tex"), os.path.join(out, "coat_hairs.npz"),
+            n = coat_grow.grow(dict(a=a, at=at, src=fur_from, fur=fur, chosen=chosen, kinds=kinds, eye_mid=eye_mid, manes=fur_choice.manes(v.parts)), os.path.join(out, "model.tex"), os.path.join(out, "coat_hairs.npz"),
                                int(coat_grow.MOST * fur["amount"] / 100), strength, log)
         except fur_choice.FurError as e:
             raise VrmError(str(e)) from e

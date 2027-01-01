@@ -255,6 +255,7 @@ std::atomic<uint64_t> wearer{0};
 std::atomic<unsigned> waits{0},waitedOut{0},waitedUs{0},dressed{0},undressed{0};
 static constexpr int64_t coatPatience=2500;
 xil::fur_multi::Pose fullPose; xil::fur_multi::Driver fullDriver; unsigned fullValidGen=~0u; uint64_t fullWaitFrom=0;
+modmee::coat::Breeze breeze;                   // the same
 modmee::coat::Carry carry;                     // under lock, as the next two
 modmee::coat::Skin posedSkin=modmee::coat::rest(),frameSkin=modmee::coat::rest(); // of `published`, of `endpoint`
 bool posed=false,framePosed=false;
@@ -481,7 +482,9 @@ bool run(uintptr_t obj){
         const auto liveAge=skin.age;
         if(liveAge<0&&framePosed&&frameSkin.age>=0)skin=frameSkin; // paused: what the body wore in this very pose
         if(framePosed)modmee::coat::share(skin,frameSkin);
-        if(modmee::coat::dress(reinterpret_cast<float*>(buf),map,n,bones,skin))update(obj);
+        breeze.begin((framePosed?frameSkin:skin).wind,frame.origin.valid()?frame.origin.m:nullptr,private_ms(),liveAge<0);
+        if(modmee::coat::dress(reinterpret_cast<float*>(buf),map,n,bones,skin,&breeze))update(obj);
+        if(modmee::coat::tipCount){static unsigned said=0;if(said++%900==0&&said<900*80){logf("fur coat: moving fur: %d patches, live %d, air %.2f, wet %.2f, pushed up to %.1f mm",int(modmee::coat::tipCount),int(breeze.live),breeze.power,breeze.wet,breeze.most*1000);breeze.most=0;}}
         // Expanded coat has weighted helpers even when wind is disabled.
         // Never reveal on a failing clone check. Original garment creation
         // reveals only after run() success increments pose count.

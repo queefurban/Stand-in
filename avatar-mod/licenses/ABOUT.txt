@@ -1,4 +1,4 @@
-The avatar mod, version 2.4.0
+The avatar mod, version 2.5.0
 
 viper_model_replacement.dll is a modified Model Replacement for VIper.
 

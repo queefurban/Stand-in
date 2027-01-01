@@ -342,7 +342,7 @@ function Add-Button($text, [switch]$Main) {
     $b.FlatAppearance.BorderSize = 0; $row.Controls.Add($b); $b
 }
 $bGo = Add-Button 'Install' -Main; $bOpen = Add-Button 'Open Stand-In' -Main; $bUndo = Add-Button 'Undo'; $bFolder = Add-Button 'Choose game folder'; $bLook = Add-Button 'Look again'; $bReport = Add-Button 'Make a report'
-$standin = Join-Path (Split-Path -Parent $here) 'Stand-In\Stand-In.cmd'
+$standin = Join-Path (Split-Path -Parent $here) '2 Open Stand-In.exe'
 $script:chosen = $Game; $script:open = ''
 function Show-Said($text, $color) { $said.Text = $text; $said.ForeColor = Get-Color $color }
 function Update-Window {

@@ -5,6 +5,17 @@ fn main() {
     let src = PathBuf::from(args.next().expect("dry DDS"));
     let dst = PathBuf::from(args.next().expect("wet DDS"));
     assert!(fs::metadata(&src).unwrap().len() <= 100 * 1024 * 1024);
+    // 128 x 128 bytes: how many percent of its brightness each place of the picture keeps, top row first
+    let map = args.next().map(|p| fs::read(p).unwrap());
+    assert!(map.as_ref().is_none_or(|m| m.len() == 128*128 && m.iter().all(|&p| p <= 100)));
+    let keep = |u: f32, v: f32| -> u128 {
+        let Some(m) = &map else { return 86 };
+        let at = |x: i32, y: i32| m[(y.clamp(0,127)*128 + x.clamp(0,127)) as usize] as f32;
+        let (x, y) = (u*128. - 0.5, v*128. - 0.5);
+        let (i, j) = (x.floor(), y.floor());
+        let (f, g, i, j) = (x-i, y-j, i as i32, j as i32);
+        ((at(i,j)*(1.-f) + at(i+1,j)*f)*(1.-g) + (at(i,j+1)*(1.-f) + at(i+1,j+1)*f)*g).round() as u128
+    };
     let mut bytes = fs::read(src).unwrap();
     assert!(bytes.len() >= 144);
     let field = |off| u32::from_le_bytes(bytes[off..off+4].try_into().unwrap());
@@ -18,7 +29,13 @@ fn main() {
     assert!((65536..=262144).contains(&pad) && pad % 16 == 0);
     assert!(bytes[end..].chunks_exact(16).all(|block| block == &bytes[end-16..end]));
     let mut changed=0usize;
+    let mut places = (0..mips).flat_map(|i| {
+        let (cols, rows) = ((w>>i).max(1).div_ceil(4), (h>>i).max(1).div_ceil(4));
+        (0..rows).flat_map(move |y| (0..cols).map(move |x| ((x as f32+0.5)/cols as f32, (y as f32+0.5)/rows as f32)))
+    });
     for block in bytes[128..end].chunks_exact_mut(16) {
+        let (u,v) = places.next().unwrap();
+        let percent = keep(u,v);
         let dry=u128::from_le_bytes(block.try_into().unwrap());
         let (start,bits,count)=match dry.trailing_zeros(){1=>(8,6,4),3=>(10,7,4),6=>(7,7,2),m=>panic!("unexpected BC7 mode {m}")};
         let mask=(1u128<<bits)-1;
@@ -27,7 +44,7 @@ fn main() {
         for i in 0..count*3 {
             let shift=start+i*bits;
             let channel=(dry>>shift)&mask;
-            wet^=(channel^((channel*86+50)/100))<<shift;
+            wet^=(channel^((channel*percent+50)/100))<<shift;
         }
         assert_eq!((wet^dry)&!color_mask,0);
         changed+=usize::from(wet!=dry);

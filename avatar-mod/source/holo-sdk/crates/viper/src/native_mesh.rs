@@ -2371,6 +2371,104 @@ pub unsafe fn create_sga_buffer_from_template(
     Some(buf)
 }
 
+/// 12-31: shadows take a coarser detail level than the picture in some frames. Each level has a bone list of its
+/// own and our mesh only fits the near one, so those shadows had arms and wings elsewhere and flashed. Here every
+/// level of our parts starts at the near list, and every level computes all the bones the near one does.
+#[derive(Clone, Debug)]
+struct OneList {
+    rd: usize,
+    starts: usize,
+    counts: [u32; 4],
+    /// part, its near start, the other three as they were
+    parts: Vec<(usize, u16, [u16; 3])>,
+}
+pub static NATIVE_ONE_LIST: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(true);
+
+impl OneList {
+    fn start(&self, part: usize, d: usize) -> usize {
+        self.starts + 8 * part + 2 * d
+    }
+
+    /// The same character data as when this was made?
+    fn same(&self, rds: &[usize]) -> bool {
+        rds.contains(&self.rd) && rd_chk::<usize>(self.rd + 0xa0) == Some(self.starts)
+    }
+
+    fn take(rd_ptr: usize, hosts: &[usize]) -> Option<Self> {
+        let parts_n = rd_chk::<u32>(rd_ptr + nm::RD_COMP_COUNT)? as usize;
+        let starts = rd_chk::<usize>(rd_ptr + 0xa0).filter(|p| plausible(*p))?;
+        if parts_n == 0 || parts_n > MAX_PED_COMPONENTS || !nm_is_writable(starts, 8 * parts_n) || !nm_is_writable(rd_ptr + 0xb8, 16) {
+            return None;
+        }
+        // SAFETY: checked just above.
+        let counts = unsafe { rd::<[u32; 4]>(rd_ptr + 0xb8) };
+        if counts[0] == 0 || counts[0] > 4096 || counts.iter().any(|&c| c > counts[0]) {
+            return None;
+        }
+        let parts = hosts
+            .iter()
+            .filter(|&&p| p < parts_n)
+            .map(|&p| {
+                // SAFETY: inside the table checked above.
+                let w = unsafe { rd::<[u16; 4]>(starts + 8 * p) };
+                (p, w[0], [w[1], w[2], w[3]])
+            })
+            .filter(|x| x.1 != u16::MAX)
+            .collect();
+        Some(Self { rd: rd_ptr, starts, counts, parts })
+    }
+
+    fn apply(&self) -> usize {
+        let mut n = 0;
+        if !nm_is_writable(self.rd + 0xb8, 16) {
+            return 0;
+        }
+        // The bones first, then the lists that need them.
+        for d in 1..4 {
+            // SAFETY: checked just above.
+            unsafe {
+                if rd::<u32>(self.rd + 0xb8 + 4 * d) != self.counts[0] {
+                    wr::<u32>(self.rd + 0xb8 + 4 * d, self.counts[0]);
+                    n += 1;
+                }
+            }
+        }
+        for &(p, near, _) in &self.parts {
+            if !nm_is_writable(self.start(p, 0), 8) {
+                continue;
+            }
+            for d in 1..4 {
+                // SAFETY: checked just above.
+                unsafe {
+                    if rd::<u16>(self.start(p, d)) != near {
+                        wr::<u16>(self.start(p, d), near);
+                        n += 1;
+                    }
+                }
+            }
+        }
+        n
+    }
+
+    fn undo(&self, rds: &[usize]) {
+        if !self.same(rds) || !nm_is_writable(self.rd + 0xb8, 16) {
+            return;
+        }
+        for &(p, _, old) in &self.parts {
+            if nm_is_writable(self.start(p, 0), 8) {
+                for d in 1..4 {
+                    // SAFETY: checked just above.
+                    unsafe { wr::<u16>(self.start(p, d), old[d - 1]) };
+                }
+            }
+        }
+        for d in 1..4 {
+            // SAFETY: checked above.
+            unsafe { wr::<u32>(self.rd + 0xb8 + 4 * d, self.counts[d]) };
+        }
+    }
+}
+
 #[derive(Clone, Debug)]
 struct SavedCompLods {
     // The compact source list owns each material separately. Redirect only HD
@@ -2723,6 +2821,7 @@ pub struct NativePedMeshSwap {
     pub si_gp_stamp: Option<(u64,u32)>,
     si_gp_expression: [Option<f32>;5],
     env_air: envwind_next::Air,
+    wind_clock: crate::fur_coat::WindClock,
     env_exposure: envwind_next::SensorCache,
     exposure_log_at: [Option<u64>; 5],
     palette_sweep_wait: u8,
@@ -2761,6 +2860,8 @@ pub struct NativePedMeshSwap {
     pub host_sgs: Vec<usize>,
     comp_guard: PedComponentGuard,
     saved_lods: Vec<SavedCompLods>,
+    /// 12-31: our parts use the near bone list at every detail level (`one_list`); what was there before.
+    lists: Option<OneList>,
     model: usize,
     orig_model_geom_count: u16,
     saved_vb: SavedVbFull,
@@ -4160,7 +4261,7 @@ impl NativePedMeshSwap {
             parts: Vec::new(),
             remaps:Vec::new(),
             coat_places: Vec::new(),
-            env_air: envwind_next::Air::default(),
+            env_air: envwind_next::Air::default(), wind_clock: Default::default(),
             env_exposure: envwind_next::SensorCache::default(),
             exposure_log_at: [None; 5],
             palette_sweep_wait: 0,
@@ -4174,6 +4275,7 @@ impl NativePedMeshSwap {
             host_sgs,
             comp_guard,
             saved_lods,
+            lists: None,
             model,
             orig_model_geom_count,
             own_palette,
@@ -6728,7 +6830,7 @@ impl NativePedMeshSwap {
             parts,
             remaps,
             coat_places,
-            env_air: envwind_next::Air::default(),
+            env_air: envwind_next::Air::default(), wind_clock: Default::default(),
             env_exposure: envwind_next::SensorCache::default(),
             exposure_log_at: [None; 5],
             palette_sweep_wait: 0,
@@ -6742,6 +6844,7 @@ impl NativePedMeshSwap {
             host_sgs: sgs_all,
             comp_guard,
             saved_lods,
+            lists: None,
             model: pal_model,
             orig_model_geom_count,
             own_palette,
@@ -7570,6 +7673,7 @@ impl NativePedMeshSwap {
     }
 
     pub fn forget_render_data(&mut self) {
+        self.lists = None;
         self.saved_lods.clear();
         self.comp_guard.backups.clear();
         self.palmap_backup.clear();
@@ -7713,6 +7817,28 @@ impl NativePedMeshSwap {
         }
     }
 
+    /// Keeps the near bone list on every detail level of our parts. True = it is there, so the near mesh fits everywhere.
+    fn one_list(&mut self) -> bool {
+        let rds = render_data_ptrs(self.comp_guard.draw_handler);
+        if !NATIVE_ONE_LIST.load(core::sync::atomic::Ordering::Relaxed) {
+            if let Some(l) = self.lists.take() {
+                l.undo(&rds);
+            }
+            return false;
+        }
+        let [only] = rds[..] else { return false };
+        if !self.lists.as_ref().is_some_and(|l| l.same(&rds) && self.hosts.iter().all(|h| l.parts.iter().any(|p| p.0 == *h))) {
+            if let Some(l) = self.lists.take() {
+                l.undo(&rds);
+            }
+            let Some(l) = OneList::take(only, &self.hosts).filter(|l| l.parts.len() == self.hosts.len()) else { return false };
+            crate::log!("native_mesh: near bone list on every detail level: parts {:?}, bones per level {:?} (native_one_list)", l.parts, l.counts);
+            self.lists = Some(l);
+        }
+        self.lists.as_ref().map(|l| l.apply());
+        true
+    }
+
     fn keep_hidden(&mut self) {
         // tick_texture validated the current outfit immediately before this call.
         let mut n = self.comp_guard.reassert(&self.hosts);
@@ -7757,6 +7883,7 @@ impl NativePedMeshSwap {
                 }
             }
         }
+        let near_lists = self.one_list();
         for s in &self.saved_lods {
             if s.source_list {
                 if self.tex_bound && NATIVE_LOD_SLOTS.load(core::sync::atomic::Ordering::Relaxed) {
@@ -7812,7 +7939,7 @@ impl NativePedMeshSwap {
                     continue;
                 }
                 for (d, sgo) in [(nm::COMP_DRW_MID, nm::COMP_SG_MID), (nm::COMP_DRW_LOW, nm::COMP_SG_LOW)] {
-                    let want = if s.far != 0 && s.private.is_some_and(|(_, p)| p == hd) { s.far } else { hd };
+                    let want = if !near_lists && s.far != 0 && s.private.is_some_and(|(_, p)| p == hd) { s.far } else { hd };
                     if rd::<usize>(e + d) != want {
                         wr::<usize>(e + d, want);
                         n += 1;
@@ -7980,6 +8107,9 @@ impl NativePedMeshSwap {
                         wr::<u16>(self.model + nm::MODEL_MATRIX_COUNT, self.orig_matrix_count);
                     }
                 }
+            }
+            if let Some(l) = self.lists.take() {
+                l.undo(&render_data_ptrs(self.comp_guard.draw_handler));
             }
             for s in &self.saved_lods {
                 if plausible(s.entry_addr) {
@@ -14390,12 +14520,15 @@ impl NativePedMeshSwap {
                 sp.step(skel, &view, &e, now);
             }
         }
-        self.coat_skin(ped, skel);
+        self.coat_skin(ped, skel, now);
     }
 
     /// Tells the fur coat what this body's skin does. Only while a coat of this very wearer asks for it.
-    fn coat_skin(&mut self, ped: &Ped<'_>, skel: usize) {
+    fn coat_skin(&mut self, ped: &Ped<'_>, skel: usize, now: u64) {
         let source = ped.entity().live().unwrap_or(0);
+        // still air when wind is off or can't reach: the fur swings with the body all the same
+        let wind = self.wind_clock.capture(crate::fur_coat::clock(), source, skel, 1, Some(self.env_air.for_fur(now)));
+        let wet = self.avatar_weather.shown_wet;
         let Some(who) = ped.model().ok().and_then(|m| crate::fur_coat::person_of(m.hash() as u64)) else { return };
         let pending = self.parts.iter().filter_map(|p| p.springs.as_ref()?.hang.as_ref()).any(|h| h.list.is_empty());
         let mut looked: (Vec<bool>, Vec<[Vec<u16>; 3]>) = Default::default();
@@ -14405,6 +14538,8 @@ impl NativePedMeshSwap {
             who,
             source,
             skel,
+            wind,
+            wet,
             || {
                 // these are two bytes each and may start anywhere; `rd_chk` wants multiples of four
                 let word = |a: usize| (a > 0x1_0000 && nm_is_readable(a, 2)).then(|| unsafe { rd::<u16>(a) });
@@ -18246,6 +18381,16 @@ fn glow_texture(g: &Game<'_>, key: &str) -> Result<Option<usize>, ()> {
             crate::textures::DDS_MIPS.store(mips, Relaxed);
             crate::log!("fur coat glow: map {} from {key}", if t.is_some() { "made" } else { "NOT usable" });
             t
+        } else if let Some(k) = wet_surface(key) {
+            // the same values as the skin's three wet surface pictures
+            g.create_texture(&alloc::format!("viper_{key}"), 4, 4, &[0u8, k, 0, 254].repeat(16)).ok()
+        } else if let Some(k) = (1..=3u8).find(|k| key.ends_with(&*alloc::format!("_coat_wet{k}.tex"))) {
+            use core::sync::atomic::Ordering::Relaxed;
+            let mips = crate::textures::DDS_MIPS.swap(false, Relaxed);
+            let t = tex_from_file(g, &alloc::format!("viper_wet_coat{k}"), key, true);
+            crate::textures::DDS_MIPS.store(mips, Relaxed);
+            crate::log!("fur coat wet: picture {k} {} from {key}", if t.is_some() { "made" } else { "NOT usable" });
+            t
         } else if let Some(p) = key.strip_suffix(".tex").and_then(|s| dds_at(alloc::format!("{s}.dds"))) {
             crate::log!("glow: emission map from {p}");
             g.create_dds(&alloc::format!("viper_glow_map{}", st.len()), &p).ok()
@@ -18287,6 +18432,9 @@ fn checked_owned_texture_view(g:&Game<'_>,t:RuntimeTexture)->Result<Option<(usiz
 /// the skin material that fills in for inputs the coat's own lacks. 0 = none.
 static GLOW_ALT: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
 
+/// Wet fur: the surface picture the next material gets instead of the coat's own. 0 = its own.
+static GLOW_SPEC: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
 /// The view material `mat` has for texture `name`, 0 = none.
 fn texture_view_of(mat: usize, name: u32) -> usize {
     let (Some(e), Some(data)) = (gl_rd::<usize>(mat).and_then(gl_rd::<usize>), gl_rd::<usize>(mat + nm::SHADER_DATA)) else { return 0 };
@@ -18303,6 +18451,67 @@ struct CoatGlow {
     pics: Vec<usize>,
     again: u32,
     waited: u32,
+    /// Wet copies: (which material, glow step or 0, wet step, the copy or 0 = could not be made).
+    wets: Vec<(usize, u32, u8, usize)>,
+    wet_shown: u8,
+    wet_off: bool,
+}
+/// How rough the coat is at each wet step, 255 = dull.
+const WET_ROUGH: [u8; 3] = [206, 167, 127];
+fn wet_surface(key: &str) -> Option<u8> {
+    match key { "wet_fur_1" => Some(WET_ROUGH[0]), "wet_fur_2" => Some(WET_ROUGH[1]), "wet_fur_3" => Some(WET_ROUGH[2]), _ => None }
+}
+impl CoatGlow {
+    /// What place `i` should hold: the wet copy, else the dry one of this glow step, else the coat's own.
+    fn wanted(&self, i: usize, want: u32, wet: u8) -> usize {
+        let m = &self.gl.mats[i];
+        let dry = if want == 0 { m.old } else { m.new.get(want as usize - 1).copied().filter(|&p| p != 0).unwrap_or(m.old) };
+        if wet == 0 { return dry; }
+        self.wets.iter().find(|w| (w.0, w.1, w.2) == (i, want, wet) && w.3 != 0).map_or(dry, |w| w.3)
+    }
+    /// Only places that hold the coat's own material or one of ours are touched.
+    fn put(&mut self, want: u32, wet: u8) -> usize {
+        let mut n = 0;
+        for i in 0..self.gl.mats.len() {
+            let to = self.wanted(i, want, wet);
+            let m = &self.gl.mats[i];
+            let Some(cur) = gl_rd::<usize>(m.slot).filter(|&c| c != 0) else { continue };
+            if (cur == m.old || m.new.contains(&cur) || self.wets.iter().any(|w| w.0 == i && w.3 == cur)) && gl_writable(m.slot, 8) {
+                // SAFETY: a live material pointer of the coat, checked above, as in `Glow::show`.
+                unsafe { core::ptr::write_volatile(m.slot as *mut usize, to) };
+                n += 1;
+            }
+        }
+        self.gl.shown = want;
+        self.wet_shown = wet;
+        n
+    }
+    /// Makes one missing wet copy. Some(true) = all there, None = not possible.
+    fn wet_fill(&mut self, want: u32, wet: u8, map: usize, spec2: usize, colour: usize, surface: usize, alt: usize) -> Option<bool> {
+        use core::sync::atomic::Ordering::Relaxed;
+        let Some(i) = (0..self.gl.mats.len()).find(|&i| !self.wets.iter().any(|w| (w.0, w.1, w.2) == (i, want, wet))) else { return Some(true) };
+        let tpl = GLOW_TPLS.lock().first().copied()?;
+        let strength = if want == 0 { 0.0 } else { GLOW_STEPS.get(want as usize - 1)?.2 };
+        let (old, far) = (self.gl.mats[i].old, self.gl.mats[i].far);
+        GLOW_ALT.store(alt, Relaxed);
+        GLOW_SPEC.store(surface, Relaxed);
+        let made = glow_make(old, tpl, strength, colour, map, spec2);
+        if let Some(p) = made {
+            let mut src = GLOW_SRC.lock();
+            if src.len() >= 512 { src.drain(..256); }
+            src.push((p, gl_rd::<usize>(old + nm::SHADER_TEMPLATE).unwrap_or(0)));
+            drop(src);
+            let rays = f32::from_bits(NATIVE_GLOW_RAYS.load(Relaxed));
+            if strength > 0.0 && rays < 1.0 && rd_install() {
+                if let Some(q) = glow_make(old, tpl, strength.min(50.0) * rays, colour, map, spec2) { rd_add(p, q, tpl); }
+            }
+        }
+        GLOW_ALT.store(0, Relaxed);
+        GLOW_SPEC.store(0, Relaxed);
+        if made.is_none() && !far { return None; }
+        self.wets.push((i, want, wet, made.unwrap_or(0)));
+        Some(false)
+    }
 }
 static COAT_GLOW: viper_rt::sys::Mutex<Option<CoatGlow>> = viper_rt::sys::Mutex::new(None);
 
@@ -18319,10 +18528,11 @@ pub fn coat_glow_step(g: &Game<'_>, dh: usize, near: &[usize], far: &[usize], sw
     if want as usize > GLOW_STEPS.len() || near.is_empty() {
         return;
     }
+    let wet = swap.avatar_weather.shown_wet.min(3);
     let mut st = COAT_GLOW.lock();
     let all: Vec<usize> = near.iter().chain(far).copied().collect();
     if st.as_ref().is_none_or(|c| c.sgs != all) {
-        if want == 0 {
+        if want == 0 && wet == 0 {
             return;
         }
         // Another coat: the old one's places are left alone, the game may have freed them.
@@ -18333,6 +18543,9 @@ pub fn coat_glow_step(g: &Game<'_>, dh: usize, near: &[usize], far: &[usize], sw
             pics: Vec::new(),
             again: 0,
             waited: 0,
+            wets: Vec::new(),
+            wet_shown: 0,
+            wet_off: false,
         });
     }
     let Some(c) = st.as_mut() else { return };
@@ -18340,6 +18553,9 @@ pub fn coat_glow_step(g: &Game<'_>, dh: usize, near: &[usize], far: &[usize], sw
         return;
     }
     let Some(path) = coat_map_path(&swap.glow_path) else { return };
+    if c.gl.stage == 2 && GLOW_TPLS.lock().is_empty() {
+        return; // the glow shader is not found yet
+    }
     let (map, spec2) = match (glow_texture(g, &path), glow_texture(g, "")) {
         (Ok(Some(a)), Ok(Some(b))) => (a, b),
         (Err(()), _) | (_, Err(())) => {
@@ -18355,23 +18571,24 @@ pub fn coat_glow_step(g: &Game<'_>, dh: usize, near: &[usize], far: &[usize], sw
         return;
     }
     let pics: Vec<usize> = c.gl.mats.iter().map(|m| texture_view_of(m.old, GL_DIFFUSE)).collect();
-    if want != 0 && pics.contains(&0) {
+    if (want != 0 || wet != 0) && pics.contains(&0) {
         c.waited += 1;
         if c.waited == 50 {
             crate::log!("fur coat glow: the coat's picture is not there yet: {pics:x?}");
         }
         return;
     }
-    if want != 0 && c.pics != pics {
+    if (want != 0 || wet != 0) && c.pics != pics {
         if !c.pics.is_empty() {
             c.again += 1;
             crate::log!("fur coat glow: the coat got another picture ({}. time)", c.again);
-            c.gl.show(0);
+            c.put(0, 0);
             if c.again > 8 {
                 c.gl.stage = 9;
                 return;
             }
         }
+        c.wets.clear();
         for m in &mut c.gl.mats {
             m.new = [0; GLOW_STEPS.len()];
         }
@@ -18384,21 +18601,46 @@ pub fn coat_glow_step(g: &Game<'_>, dh: usize, near: &[usize], far: &[usize], sw
         GLOW_ALT.store(0, Relaxed);
         if made.is_none() {
             crate::log!("fur coat glow: OFF, its material could not be made");
-            c.gl.show(0);
+            c.put(0, 0);
             c.gl.stage = 9;
         }
         return;
     }
-    if c.gl.shown != want {
-        let n = c.gl.show(want);
-        crate::log!("fur coat glow: {} on {n} of {} materials", glow_name(want), c.gl.mats.len());
+    // Wet: one copy a step. Until all are there the coat keeps what it shows.
+    let mut wet = if c.wet_off { 0 } else { wet };
+    if wet != 0 {
+        let key = swap.glow_path.strip_suffix("_e.tex").map(|s| alloc::format!("{s}_coat_wet{wet}.tex")).unwrap_or_default();
+        match (glow_texture(g, &key), glow_texture(g, ["wet_fur_1", "wet_fur_2", "wet_fur_3"][wet as usize - 1])) {
+            (Ok(Some(colour)), Ok(Some(surface))) => {
+                let alt = skin.and_then(|x| x.mats.iter().find(|m| !m.far)).map_or(0, |m| m.old);
+                match c.wet_fill(want, wet, map, spec2, colour, surface, alt) {
+                    Some(true) => {}
+                    Some(false) => return,
+                    None => {
+                        crate::log!("fur coat wet: OFF, a wet material could not be made; the coat stays dry");
+                        c.wet_off = true;
+                        wet = 0;
+                    }
+                }
+            }
+            (Err(()), _) | (_, Err(())) => {
+                crate::log!("fur coat wet: OFF, a wet picture is not usable; the coat stays dry");
+                c.wet_off = true;
+                wet = 0;
+            }
+            _ => return, // still loading
+        }
+    }
+    if (c.gl.shown, c.wet_shown) != (want, wet) {
+        let n = c.put(want, wet);
+        crate::log!("fur coat glow: {}, wet step {wet} on {n} of {} materials", glow_name(want), c.gl.mats.len());
     }
     // As for the skin: a material's group must be on the character's ray tracing list, or the rays miss the coat.
-    if want == 0 || !NATIVE_GLOW_LIST.load(Relaxed) || !plausible(dh) {
+    if (want == 0 && wet == 0) || !NATIVE_GLOW_LIST.load(Relaxed) || !plausible(dh) {
         return;
     }
     let skins: Vec<usize> = c.gl.mats.iter().map(|m| m.old).collect();
-    let worn: Vec<usize> = c.gl.mats.iter().map(|m| m.new[want as usize - 1]).zip(&c.gl.mats).filter(|(p, m)| *p != 0 && rd_chk::<usize>(m.slot) == Some(*p)).map(|x| x.0).collect();
+    let worn: Vec<usize> = (0..c.gl.mats.len()).map(|i| (c.wanted(i, want, wet), &c.gl.mats[i])).filter(|(p, m)| *p != m.old && rd_chk::<usize>(m.slot) == Some(*p)).map(|x| x.0).collect();
     let Some((list, miss)) = glow_unmarked(dh, &skins, &worn) else { return };
     for &k in &miss {
         let at = list + k as usize / 32 * 4;
@@ -18455,6 +18697,70 @@ pub fn coat_groups(g: &Game<'_>, item: u32, (handle, owner, address): ([u64; 2],
 }
 
 #[cfg(test)]
+mod wet_fur_tests {
+    use super::*;
+    fn coat(cells: &[usize; 4]) -> CoatGlow {
+        let mk = |k: usize, far| GlowMat { far, slot: &cells[k] as *const usize as usize, old: 0x1111_0000, new: [0, 0, 0x3333_0000, 0, 0, 0] };
+        let mats = alloc::vec![mk(0, false), mk(1, false), mk(2, true), mk(3, true)];
+        CoatGlow {
+            gl: Glow { stage: 4, img: (0, 0), wins: Vec::new(), wi: 0, pos: 0, mats, sgs: Vec::new(), past: Vec::new(), shown: 3, seen: 0, retry: 0, no: Default::default(), cost: (0, 0, 0), list: (0, 0) },
+            sgs: Vec::new(), pics: Vec::new(), again: 0, waited: 0,
+            wets: alloc::vec![(0, 3, 1, 0x4444_0000), (1, 3, 1, 0x4445_0000), (2, 3, 1, 0), (0, 3, 3, 0x5555_0000), (0, 0, 3, 0x6666_0000)],
+            wet_shown: 0, wet_off: false,
+        }
+    }
+    #[test]
+    fn wet_goes_on_changes_and_comes_off_again() {
+        // the last place holds something foreign: never touched
+        let cells: alloc::boxed::Box<[usize; 4]> = alloc::boxed::Box::new([0x3333_0000, 0x3333_0000, 0x3333_0000, 0x2222_0000]);
+        let see = || unsafe { core::ptr::read_volatile(&*cells) };
+        let mut c = coat(&cells);
+        assert_eq!(c.put(3, 1), 3);
+        assert_eq!(see(), [0x4444_0000, 0x4445_0000, 0x3333_0000, 0x2222_0000]); // a far one that failed stays dry
+        assert_eq!((c.gl.shown, c.wet_shown), (3, 1));
+        c.put(3, 3);
+        assert_eq!(see(), [0x5555_0000, 0x3333_0000, 0x3333_0000, 0x2222_0000]);
+        c.put(0, 3); // glow off while wet
+        assert_eq!(see(), [0x6666_0000, 0x1111_0000, 0x1111_0000, 0x2222_0000]);
+        c.put(3, 0);
+        assert_eq!(see(), [0x3333_0000, 0x3333_0000, 0x3333_0000, 0x2222_0000]);
+        c.put(3, 1);
+        c.put(0, 0);
+        assert_eq!(see(), [0x1111_0000, 0x1111_0000, 0x1111_0000, 0x2222_0000]);
+    }
+    #[test]
+    fn wet_steps_rain_water_and_drying() {
+        use weather_response::*;
+        let run = |rain: f32, water: bool, s: &mut WetState, t: &mut u64, secs: u64| {
+            let mut last = 0;
+            for _ in 0..secs * 4 { *t += 250; last = s.step(*t, Some([0.; 3]), rain, water, 1.0); }
+            last
+        };
+        let (mut s, mut t) = (WetState::default(), 1000);
+        assert_eq!(run(0., false, &mut s, &mut t, 5), 0);
+        assert_eq!(run(0.31, false, &mut s, &mut t, 30), 1); // drizzle
+        assert_eq!(run(0.62, false, &mut s, &mut t, 30), 2); // shower
+        assert_eq!(run(0.92, false, &mut s, &mut t, 30), 3); // rain
+        assert_eq!(run(0., false, &mut s, &mut t, 10), 2); // dries step by step
+        assert_eq!(run(0., false, &mut s, &mut t, 12), 1);
+        assert_eq!(run(0., false, &mut s, &mut t, 25), 0);
+        assert_eq!(run(0., true, &mut s, &mut t, 1), 3); // into the water: soaked at once
+        // switched off: always dry
+        let mut off = WetState::default();
+        for k in 1..40 { assert_eq!(off.step(k * 250, Some([0.; 3]), 1., true, 0.), 0); }
+    }
+    #[test]
+    fn wet_pictures_and_surfaces() {
+        let wet = [Some((1, 2)), None, Some((5, 6))];
+        assert_eq!(wet_target((9, 9), &wet, 0), Some((9, 9)));
+        assert_eq!(wet_target((9, 9), &wet, 1), Some((1, 2)));
+        assert_eq!(wet_target((9, 9), &wet, 2), None);
+        assert_eq!(wet_target((9, 9), &wet, 4), None);
+        assert_eq!(["wet_fur_1", "wet_fur_3", "white", ""].map(wet_surface), [Some(206), Some(127), None, None]);
+        assert!(!"C:/x/M_coat_wet1.tex".ends_with(COAT_MAP));
+    }
+}
+#[cfg(test)]
 mod coat_glow_tests {
     use super::*;
     #[test]
@@ -18484,6 +18790,7 @@ fn glow_make(src: usize, tpl: usize, strength: f32, paint: usize, map: usize, sp
     let sdata = gl_rd::<usize>(src + nm::SHADER_DATA)?;
     let e = gl_rd::<usize>(tpl)?;
     let svars = gl_vars(se);
+    let wet_spec = GLOW_SPEC.load(core::sync::atomic::Ordering::Relaxed);
     let mut views = [0usize; 8];
     for (name, slot, ty) in gl_vars(e) {
         if ty != VAR_TYPE_TEXTURE || slot as usize >= views.len() {
@@ -18493,6 +18800,7 @@ fn glow_make(src: usize, tpl: usize, strength: f32, paint: usize, map: usize, sp
             GL_EMISSIVE_TEX => map,
             GL_SPEC2 => spec2,
             GL_DIFFUSE if paint != 0 => paint,
+            nm::HASH_SPEC_TEX if wet_spec != 0 => wet_spec,
             _ => svars.iter().find(|v| v.2 == VAR_TYPE_TEXTURE && v.0 == name).map(|v| instance_get_texture_view(sdata, v.1)).unwrap_or(0),
         };
         // a coat may lack an input the skin has (only set while the coat's material is made)
@@ -18546,7 +18854,7 @@ fn glow_make(src: usize, tpl: usize, strength: f32, paint: usize, map: usize, sp
     let fits = |i: usize| table.get(order[i] as usize) == Some(&want[i]);
     let good = (0..8).all(fits);
     // Ours must be right, or the shader would read some other texture (or none).
-    let ours = (0..8).filter(|&i| views[i] == map || views[i] == spec2 || (paint != 0 && views[i] == paint)).all(fits);
+    let ours = (0..8).filter(|&i| views[i] == map || views[i] == spec2 || (paint != 0 && views[i] == paint) || (wet_spec != 0 && views[i] == wet_spec)).all(fits);
     crate::log!("glow: texture table {table:?}, order {order:?}, size {:?}, expected {want:?}: {}", gl_rd::<u8>(tpl + 0xCFD), if good { "right" } else if ours { "ours right, others DIFFERENT" } else { "DIFFERENT, not used" });
     (same && ours).then_some(hdr)
 }
@@ -19179,6 +19487,7 @@ mod envwind_next {
         pub fn frame_active(&self, now:u64)->Option<V>{
             if self.strength<=0. || self.last_frame!=Some(now) || self.filtered==ZERO {None}else{Some(self.filtered)}
         }
+        pub fn for_fur(&self,now:u64)->V{if self.strength>0. && finite(self.filtered) && self.last_frame.is_some_and(|t|now>=t && now-t<=SENSE_MS){self.filtered}else{ZERO}}
         pub fn motion_due(&self,now:u64)->bool{self.last_sample.is_none_or(|t|now<t||now-t>=SENSE_MS)}
         /// Records *measured* world velocity, not d(position)/dt. Position only rejects warps.
         pub fn motion(&mut self,now:u64, pos:V,vel:V)->bool{
@@ -19414,20 +19723,28 @@ struct AvatarWeather {
     // 0 ungated, 1 validated DDS, 2 validated raw, 255 unsupported. Session assets are immutable.
     kind:u8, dims:(u32,u32), tried:[bool;3], maps:[Option<RuntimeTexture>;3],
     noted:u8, restore_now:bool,last_glow:u32,last_test:u32,
-    soaked_color:Option<RuntimeTexture>, soaked_requested:bool,
+    soaked_color:[Option<RuntimeTexture>;3], soaked_requested:[bool;3],
+    /// The step the skin really shows. The fur coat goes by it, so both change together.
+    shown_wet:u8,
 }
 // Request slots are not reclaimed while live shaders may still reference their views.
 // The hard ceiling bounds new mappings/uploads to two complete avatars per session.
 static AVATAR_RAIN_MAPS:viper_rt::sys::Mutex<Vec<(String,Option<RuntimeTexture>)>>=viper_rt::sys::Mutex::new(Vec::new());
 static AVATAR_SOAKED_MAPS:viper_rt::sys::Mutex<Vec<(String,RuntimeTexture)>>=viper_rt::sys::Mutex::new(Vec::new());
 
-fn soaked_request(g:&Game<'_>,stem:&str)->Option<RuntimeTexture>{
+/// The picture of a wet step, `None` while it is not there.
+fn wet_target(dry:(usize,usize),wet:&[Option<(usize,usize)>;3],level:usize)->Option<(usize,usize)>{
+    if level==0 {Some(dry)} else {wet.get(level-1).copied().flatten()}
+}
+
+fn soaked_request(g:&Game<'_>,stem:&str,level:usize)->Option<RuntimeTexture>{
     use core::sync::atomic::Ordering::Relaxed;
     if !NATIVE_DDS.load(Relaxed) || DDS_BROKEN.load(Relaxed) {return None;}
-    let path=alloc::format!("{stem}_soaked.dds");
+    let mut path=alloc::format!("{stem}_soaked{level}.dds");
+    if level>=2 && crate::textures::dds_file(&path).is_none() {path=alloc::format!("{stem}_soaked.dds");}
     let mut all=AVATAR_SOAKED_MAPS.lock();
     if let Some((_,r))=all.iter().find(|(key,_)|key==&path){return Some(*r);}
-    if all.len()>=2{return None;}
+    if all.len()>=6{return None;}
     let dry=crate::textures::dds_file(&alloc::format!("{stem}.dds"))?;
     let wet=crate::textures::dds_file(&path)?;
     if dry.bc5 || wet.bc5 || (wet.width,wet.height)!=(dry.width,dry.height){return None;}
@@ -19484,7 +19801,7 @@ impl NativePedMeshSwap {
         let [expected]=shaders.as_slice() else{return None;};
         let (sh,slot,current)=Self::muspo_color(sg,0,hash)?;if sh!=*expected{return None;}
         let original=self.tex_backup.slots.iter().any(|s|s.shader==sh && s.slot==slot && s.var_hash==hash);
-        let ours=self.glow.as_ref().is_some_and(|x|x.stage==4 && x.sgs==self.host_sgs && x.mats.iter().any(|m|!m.far && m.new.contains(&sh) &&
+        let ours=self.glow.as_ref().is_some_and(|x|x.stage==4 && x.sgs==self.host_sgs && x.mats.iter().any(|m|m.new.contains(&sh) &&
             self.tex_backup.slots.iter().any(|s|s.shader==m.old && s.var_hash==hash)));
         (original||ours).then_some((sh,slot,current))
     }
@@ -19492,34 +19809,44 @@ impl NativePedMeshSwap {
         self.rain_texture_slot(sg,nm::HASH_SPEC_TEX)
     }
 
-    fn bind_soaked_color(&mut self,g:&Game<'_>,soaked:bool,peer_groups:&[usize])->bool{
+    /// `level` 0 = dry. Near and far groups, only where the skin's own dry or wet picture is found.
+    fn bind_soaked_color(&mut self,g:&Game<'_>,level:usize,peer_groups:&[usize])->bool{
+        if level>3 {return false;}
         let Some(dry)=self.pending_tex.and_then(|r|rain_view(g,r)) else{return false;};
-        if soaked && !self.avatar_weather.soaked_requested {
-            self.avatar_weather.soaked_requested=true;
+        if level>0 && !self.avatar_weather.soaked_requested[level-1] {
+            self.avatar_weather.soaked_requested[level-1]=true;
             if let Some(stem)=self.glow_path.strip_suffix("_e.tex"){
-                self.avatar_weather.soaked_color=soaked_request(g,stem);
+                self.avatar_weather.soaked_color[level-1]=soaked_request(g,stem,level);
             }
         }
-        let Some(wet)=self.avatar_weather.soaked_color.and_then(|r|rain_view(g,r)) else{return false;};
-        let (from,to)=if soaked {(dry,wet)}else{(wet,dry)};
+        let wet=self.avatar_weather.soaked_color.map(|r|r.and_then(|r|rain_view(g,r)));
+        if level==0 {self.avatar_weather.shown_wet=0;}
+        if level>0 && wet[level-1].is_none() && self.avatar_weather.soaked_color[level-1].is_some_and(|r|!r.failed(g)) {return false;} // still loading
+        let to=wet_target(dry,&wet,level).unwrap_or(dry);
         let hash=nm::HASH_DIFFUSE_TEX;
-        let mut changed=false;
-        for &sg in &self.host_sgs{
-            if soaked && peer_groups.contains(&sg){continue;}
+        let (mut changed,mut worn)=(false,false);
+        let hosts=self.host_sgs.len();
+        let groups:Vec<usize>=self.host_sgs.iter().copied().chain(self.glow_far_sgs()).collect();
+        for (at,&sg) in groups.iter().enumerate(){
+            if level>0 && peer_groups.contains(&sg){continue;}
             let Some((sh,slot,current))=self.rain_texture_slot(sg,hash) else{continue;};
-            if current!=from.1 || !set_shader_texture_by_hash(sg,hash,to.0) {continue;}
+            if current==to.1 {worn|=at<hosts;continue;}
+            if current!=dry.1 && !wet.iter().flatten().any(|v|v.1==current) {continue;}
+            if !set_shader_texture_by_hash(sg,hash,to.0) {continue;}
             if Self::muspo_color(sg,0,hash)!=Some((sh,slot,to.1)){continue;}
             OUR_VIEWS.add(to.1);
             for check in &mut self.color_checks {
-                if check.0==sg && check.2==sh && check.3==hash && check.4==slot && check.5==from.1 {check.5=to.1;}
+                if check.0==sg && check.2==sh && check.3==hash && check.4==slot && check.5==current {check.5=to.1;}
             }
+            worn|=at<hosts;
             changed=true;
         }
+        if worn || to==dry {self.avatar_weather.shown_wet=level as u8;}
         changed
     }
     fn rain_restore_active(&mut self,g:&Game<'_>){
         if !self.tex_bound || self.color_wait!=0 || !self.is_live() || self.render_data_moved(){return;}
-        self.bind_soaked_color(g,false,&[]);
+        self.bind_soaked_color(g,0,&[]);
         let Some(base)=self.pending_aux[1].and_then(|rt|rain_view(g,rt)) else{return;};
         let variants=self.avatar_weather.maps.map(|r|r.and_then(|r|rain_view(g,r)));
         for &sg in &self.host_sgs{
@@ -19625,11 +19952,11 @@ impl NativePedMeshSwap {
                 }
             }
         }
-        if tier < 2 {
-            self.bind_soaked_color(g,false,&[]);
+        if tier == 0 {
+            self.bind_soaked_color(g,0,&[]);
         } else if let Some(target)=desired {
             if self.host_sgs.iter().any(|&sg|!peer_groups.contains(&sg) && self.rain_slots(sg).is_some_and(|(_,_,v)|v==target.1)) &&
-               self.bind_soaked_color(g,true,peer_groups) {
+               self.bind_soaked_color(g,tier,peer_groups) {
                 crate::log!("SI_EXPOSURE soaked color bound entity={:#x} tier={tier}",self.entity);
             }
         }

@@ -16,6 +16,7 @@ ANCHOR_SHARE_MIN = 0.01  # a swing only makes sense on vertices the game moves w
 STIFF_SKIP = 6.0         # chains this stiff barely move (wing membranes); they'd only cost time
 MAX_JOINTS = 250         # the mod takes 254 joints, fingers included
 LONG, LONG_BEND = 2.0, 170  # metres, and degrees over the whole length
+HAIR_HUB, HAIR_BEND, LONG_HAIR = 5, (18, 28, 40), 0.25   # degrees, and metres from where a strand is long hair
 WRIST_WING = dict(pull=(0.10, 0.08, 0.07), drag=0.28, limit=(30, 28, 28))  # soft enough to fold, first to third joint
 GROUPS = {0: "tail", 1: "ears", 2: "hair", 3: "hair", 4: "wings"}  # whose softness setting a chain follows
 JAW_OPEN = math.radians(14)
@@ -105,6 +106,35 @@ def feel(c, js, opts, by_hand):
             st, dr, gp, lim = WRIST_WING["pull"][e], WRIST_WING["drag"], 0.0, math.radians(WRIST_WING["limit"][e])
         out.append((st / soft, min(dr * soft ** -0.3, 1.0), gp, min(lim * soft ** 0.5, 2.8) if lim > 0 else lim))
     return out
+
+
+def keep_on(joints, soft):
+    """Hair must not lift off the head like a wig. A joint that several strands hang on carries the whole head of hair (or a
+    whole mane): it only gives a little. On head and neck a strand bends least where it grows and most at its tip; long
+    hair keeps its own swing below the first joint. joints: parents first, each with its parent's number."""
+    hair = [j["kind"] in (2, 3) and j.get("tail") is not None and j.get("head") is not None for j in joints]
+    size = [float(np.linalg.norm(np.asarray(j["tail"]) - j["head"])) if h else 0.0 for j, h in zip(joints, hair)]
+    kids, below = [0] * len(joints), size[:]
+    for n in range(len(joints) - 1, -1, -1):
+        p = joints[n]["parent"]
+        if hair[n] and p >= 0:
+            kids[p] += 1
+            below[p] = max(below[p], size[p] + below[n])
+    nth, long_ = {}, {}
+    for n, j in enumerate(joints):
+        if not hair[n]:
+            continue
+        p = j["parent"]
+        if kids[n] > 1:
+            nth[n], most = 0, HAIR_HUB
+        else:
+            nth[n] = nth.get(p, 0) + 1
+            long_[n] = long_[p] if nth[n] > 1 else below[n] > LONG_HAIR
+            if j["anchor"] not in ("Head", "Neck0") or (long_[n] and nth[n] > 1):
+                continue
+            most = HAIR_BEND[min(nth[n], len(HAIR_BEND)) - 1]
+        most = math.radians(most) * (soft[j["chain"]] if j["chain"] < len(soft) else 1.0) ** 0.5
+        j["limit"] = min(j["limit"] or most, most)
 
 
 def prepare(v, arm, meshes, rename, body, rest1, rest5, scale, opts, log, warn, most=MAX_JOINTS):
@@ -234,6 +264,8 @@ def prepare(v, arm, meshes, rename, body, rest1, rest5, scale, opts, log, warn, 
                 most_bend = math.radians(LONG_BEND) * min(1.0, 2.7 / l) / len(line)
                 joints[n]["limit"] = min(joints[n]["limit"] or most_bend, most_bend)
                 joints[n]["most"] = joints[n]["limit"]  # the weight file has a bend of its own
+
+    keep_on(joints, [float(opts.get("hair_soft", 1.0)) * c.get("soft", 1.0) for c, _ in chains])
 
     # Colliders sit on body joints and are placed like the mesh. Where the resting pose already touches one,
     # its reach shrinks, so the avatar looks the same at rest.

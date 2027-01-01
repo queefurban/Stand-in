@@ -30,7 +30,7 @@ def widen(path, extra):
     """extra: hashes to add. Returns (bytes, offset of the name's hash)."""
     G, r, b = geoms(str(path)); draw = zdr.Drawable(r, sd.read_pg_dictionary(r)[0][1]); old = np.array(G[0]["pal"], np.uint32)
     assert all(g["pal"] == G[0]["pal"] for g in G) and not set(map(int, old)) & set(extra) and len(set(extra)) == len(extra)
-    new = np.array(sorted(list(map(int, old)) + list(extra)), np.uint32); n = len(new); assert n <= 114; go = np.searchsorted(new, old).astype("u1")
+    new = np.array(sorted(list(map(int, old)) + list(extra)), np.uint32); n = len(new); assert n <= 200; go = np.searchsorted(new, old).astype("u1")
     s, gfx = r.sys, r.gfx; s.extend(bytes(-len(s) % 16)); at = len(s); s.extend(new.astype("<u4").tobytes()); s.extend(bytes(-len(s) % 16)); assert len(s) < 65536
     for m in models(draw):
         assert struct.unpack_from("<H", s, m.at + 0x14)[0] == s[m.at + 0x30] == len(old)

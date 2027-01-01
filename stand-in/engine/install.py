@@ -15,7 +15,7 @@ import tempfile
 
 KEY = {"lucia": "to", "jason": "jason_to"}
 PARTS = (".glb", ".tex", "_n.tex", "_s.tex", "_e.tex", ".dds", "_n.dds", "_s.dds", "_e.dds",
-         "_springs.bin", "_hands.bin", "_faces.bin", "_weight.bin", "_cloth.bin", "_fur.bin", "_portrait.tex", "_coat_e.tex")
+         "_springs.bin", "_hands.bin", "_faces.bin", "_weight.bin", "_cloth.bin", "_fur.bin", "_portrait.tex", "_coat_e.tex", "_coat_wet1.tex", "_coat_wet2.tex", "_coat_wet3.tex")
 import weather_surface
 import wet_color
 PARTS += weather_surface.EXTS + wet_color.EXTS

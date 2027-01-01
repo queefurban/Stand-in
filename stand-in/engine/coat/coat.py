@@ -87,6 +87,19 @@ def picture(out, col):
     return SHA((out / "native/picture.ttpf").read_bytes()), "%016x" % int(keys[own], 16)
 
 
+WET = ((.72, 1.07), (.52, 1.15), (.36, 1.22))   # damp, wet, soaked: how bright (light, not colour numbers) and how strong the colours
+
+
+def wet(root, col):
+    """The coat's picture for each wet step."""
+    c = col / 255.; lin = np.where(c <= .04045, c / 12.92, ((c + .055) / 1.055) ** 2.4); i = np.arange(len(col))
+    for k, (dark, s) in enumerate(WET):
+        l = np.clip(lin @ (dark * (np.full((3, 3), (1 - s) / 3) + np.eye(3) * s)).T, 0, 1)
+        w = np.rint(255 * np.where(l <= .0031308, 12.92 * l, 1.055 * np.maximum(l, 1e-9) ** (1 / 2.4) - .055)).astype(np.uint8)
+        m = np.full((128, 128, 4), 255, np.uint8); m[..., :3] = w.mean(0).round(); m[i // COLS, i % COLS, :3] = w
+        (root / ("coat_wet%d.tex" % (k + 1))).write_bytes(struct.pack("<2I", 1024, 1024) + np.repeat(np.repeat(m, 8, 0), 8, 1).tobytes())
+
+
 def exact(n):
     """The nearest direction the game format stores exactly (10 + 10 bits), so packing can't tilt it."""
     n = n / np.abs(n).sum(1, keepdims=True); s = np.where(n[:, :2] >= 0, 1., -1.); o = np.where(n[:, 2:] < 0, (1 - np.abs(n[:, 1::-1])) * s, n[:, :2])
@@ -128,6 +141,7 @@ def main():
         g3 = np.stack([np.bincount(tid, glow[:, c].astype(float) * lit, minlength=len(col)) / num for c in range(3)], 1).round().astype(np.uint8); m[i // COLS, i % COLS, :3] = g3
         assert not (g3[tid[~lit]].max(1) > 0).any(), "a dark hair would glow"
         (root / "coat_e.tex").write_bytes(struct.pack("<2I", 1024, 1024) + np.repeat(np.repeat(m, 8, 0), 8, 1).tobytes()); log("glowing hairs", int(lit.sum()), "of", n, "colour off by median", int(np.median(np.abs(g3[tid[lit]].astype(int) - glow[lit]).max(1))))
+    wet(root, col)
     sx, sy = tid % COLS * 32, tid // COLS * 32
     U = np.stack([np.stack((sx + 6, sy + 6), 1), np.stack((sx + 26, sy + 6), 1), np.stack((sx + 16, sy + 26), 1)], 1) / 4096.
     tj = json.loads((H / "template.json").read_text()); image = (root / "picture/source-4096.png").read_bytes()

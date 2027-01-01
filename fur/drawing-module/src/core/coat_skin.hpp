@@ -30,6 +30,7 @@ inline void sayWants(Wire& w){
     w.word[wantWord].store(uint64_t(extraCount)+1);
 }
 struct SkinWind {
+ int wet=0; // 0 dry to 3 soaked
  bool valid=false,reset=false;uint32_t dt_ms=0;float xyz[3]{};
  uint64_t life=0,source=0,skeleton=0,sample=0,epoch=0,seq=0;
 };
@@ -37,12 +38,12 @@ inline SkinWind readWind(const uint64_t* v,uint64_t source,uint64_t now){
  SkinWind a;
  if(v[windWord+0]!=0x0031444e49574953ull||!v[0]||(v[0]&1)||v[windWord+6]!=v[0]||!v[4]||!v[6]||v[6]!=source||!v[7]||!v[windWord+4]||!v[windWord+5])return a;
  const uint32_t flags=uint32_t(v[windWord+1]),dt=uint32_t(v[windWord+1]>>32);
- if((flags&~3u)||!(flags&1u)||dt>250||((flags&2u)&&dt!=0)||v[windWord+3]>>32)return a;
+ if((flags&~15u)||!(flags&1u)||dt>250||((flags&2u)&&dt!=0)||v[windWord+3]>>32)return a;
  if(v[windWord+4]>now+50 || now>v[windWord+4]+150 || v[windWord+4]>v[5]+50 || v[5]>v[windWord+4]+150)return a;
  std::memcpy(a.xyz,&v[windWord+2],8);const uint32_t vz=uint32_t(v[windWord+3]);std::memcpy(a.xyz+2,&vz,4);
  float n=0;for(float x:a.xyz){if(!std::isfinite(x)||std::abs(x)>1.5001f)return SkinWind{};n+=x*x;}
  if(n>1.5001f*1.5001f)return SkinWind{};
- a.valid=true;a.reset=(flags&2u)!=0;a.dt_ms=dt;a.life=v[4];a.source=v[6];a.skeleton=v[7];a.sample=v[windWord+4];a.epoch=v[windWord+5];a.seq=v[0];return a;
+ a.wet=int(flags>>2&3);a.valid=true;a.reset=(flags&2u)!=0;a.dt_ms=dt;a.life=v[4];a.source=v[6];a.skeleton=v[7];a.sample=v[windWord+4];a.epoch=v[windWord+5];a.seq=v[0];return a;
 }
 
 
@@ -58,7 +59,7 @@ struct Skin {
     int64_t age=-1;               // ms, -1 = nothing usable
 };
 inline Skin rest(){Skin s;for(auto& r:s.real)r=-1;return s;}
-inline bool ofCoat(int i){for(int k=0;k<extraCount;++k)if(extra[k].bone==i)return true;for(int k=0;k<shiftCount;++k)if(shift[k].bone==i)return true;return false;}
+inline bool ofCoat(int i){for(int k=0;k<extraCount;++k)if(extra[k].bone==i)return true;for(int k=0;k<shiftCount;++k)if(shift[k].bone==i)return true;for(int k=0;k<tipCount;++k)if(tip[k].bone==i)return true;return false;}
 // Which bones of the body carry the skin of which moving parts: four to a word, bone number and part times 1024. All of them or none.
 inline constexpr int hangWord=windWord+7;
 static_assert(hangWord+carriers/4<=wantWord && extras<=64);
@@ -114,6 +115,7 @@ inline Skin read(const Wire& w,uint64_t source,uint64_t now){
     }
     return s;
 }
+#include "coat_tips.hpp"
 struct Xf {float q[4]{0,0,0,1},at[3]{},size[3]{1,1,1};};
 inline void mul(const float* a,const float* b,float* o){
     const float r[4]={a[3]*b[0]+a[0]*b[3]+a[1]*b[2]-a[2]*b[1],a[3]*b[1]-a[0]*b[2]+a[1]*b[3]+a[2]*b[0],
@@ -182,7 +184,7 @@ inline int shifted(const Skin& s,int k,float* g){
 }
 // After the skeleton update: `buf` holds locals and globals of the coat.
 // Returns how many bones were set (then update again), 0 = nothing to do.
-inline int dress(float* buf,const int16_t* map,int n,int count,const Skin& s){
+inline int dress(float* buf,const int16_t* map,int n,int count,const Skin& s,Breeze* air=nullptr){
     if(!buf || !map || n<1)return 0;
     Xf was[bones],want[bones];
     bool ok[bones]{},moved[bones]{};
@@ -207,6 +209,19 @@ inline int dress(float* buf,const int16_t* map,int n,int count,const Skin& s){
         const int c=shift[k].bone,r=shifted(s,k,g),a=shift[k].onExtra?role[extra[shift[k].anchor].anchor].bone:role[shift[k].anchor].bone,b=ok[r]?r:a;
         if(!ok[c] || !ok[b])continue;
         want[c]=through(was[b],bone[b],g,bone[c]);moved[c]=true;
+    }
+    for(int k=0;k<tipCount;++k){
+        const auto& h=tip[k];const float* m=h.onExtra && s.has[h.anchor]?s.turn[h.anchor]:nullptr;
+        const int part=h.onExtra?extra[h.anchor].anchor:h.anchor,a=role[part].bone,r=s.real[part]>=0 && ok[s.real[part]]?s.real[part]:a,c=h.bone;
+        if(!ok[c] || !ok[r])continue;
+        // where the skin has the middle of the patch, and a little further along its two directions
+        auto at=[&](const float* d,float f,float* o){float p[3],t[3];for(int i=0;i<3;++i)t[i]=p[i]=h.mid[i]+(d?d[i]*f:0.f);if(m)for(int i=0;i<3;++i)t[i]=m[4*i]*p[0]+m[4*i+1]*p[1]+m[4*i+2]*p[2]+m[4*i+3];place(was[r],bone[r],t,o);};
+        float p[3],lay[3],flat[3],got[3];at(nullptr,0,p);at(h.lay,.01f,lay);at(h.wet,1.f,flat);
+        float l=0;for(int i=0;i<3;++i){lay[i]-=p[i];flat[i]-=p[i];l+=lay[i]*lay[i];}l=std::sqrt(l);if(!(l>1e-5f))continue;for(float& x:lay)x/=l;
+        if(air)air->patch(k,h,p,lay,flat);
+        want[c]=through(was[r],bone[r],m,bone[c]);place(want[c],bone[c],h.mid,got); // an unevenly sized bone can't be copied exactly: exact in the middle of the patch
+        for(int i=0;i<3;++i)want[c].at[i]+=p[i]-got[i]+(air?air->out[k][i]:0.f);
+        moved[c]=true;
     }
     int done=0;
     for(int i=0;i<bones;++i){

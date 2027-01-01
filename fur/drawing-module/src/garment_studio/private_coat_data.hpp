@@ -16,7 +16,7 @@ namespace mgs::private_coat {
 inline const char* loadWhy="";
 struct CoatData {
     uint64_t picture=0;std::array<FilePin,7> files{};
-    int extraCount=0,shiftCount=0;
+    int extraCount=0,shiftCount=0,tipCount=0;modmee::coat::Tip tip[modmee::coat::tips]{};
     modmee::coat::Extra extra[modmee::coat::extras]{};modmee::coat::Shift shift[modmee::coat::shifts]{};
 };
 inline int boneAt(long index){for(int i=0;i<modmee::coat::bones;++i)if(modmee::coat::bone[i].index==index)return i;return -1;}
@@ -28,6 +28,7 @@ inline bool freeLeaf(int b,const CoatData& d){
     for(const auto& r:role)for(int i:{r.bone,r.other})for(int n=0;i>=0&&n<bones;++n,i=bone[i].parent)if(i==b)return false;
     for(int i=0;i<d.extraCount;++i)if(d.extra[i].bone==b)return false;
     for(int i=0;i<d.shiftCount;++i)if(d.shift[i].bone==b)return false;
+    for(int i=0;i<d.tipCount;++i)if(d.tip[i].bone==b)return false;
     return true;
 }
 inline bool parse(std::istream& in,CoatData& d,const char*& why){
@@ -52,7 +53,7 @@ inline bool parse(std::istream& in,CoatData& d,const char*& why){
             if(f.name!=names[files]||!hex(f.sha,64)||!f.bytes||f.bytes>(64ull<<20)||(model?(f.rekey_offset<16||uint64_t(f.rekey_offset)+4>f.bytes):f.rekey_offset!=-1))return no("file line");
             ++files;
         }else if(key=="extra"){
-            if(d.shiftCount||d.extraCount>=extras)return no("too many moving parts");
+            if(d.shiftCount||d.tipCount||d.extraCount>=extras)return no("too many moving parts");
             long joint=-1,index=-1;int anchor=-1;if(!(s>>joint>>index>>anchor)||(s>>rest))return no("moving part");
             const int b=boneAt(index);
             if(joint<0||joint>65535||anchor<0||anchor>=roles||!freeLeaf(b,d))return no("moving part");
@@ -66,6 +67,17 @@ inline bool parse(std::istream& in,CoatData& d,const char*& why){
             for(auto& p:x.at)for(float& v:p){std::string t;if(!(s>>t))return no("shift");char* e=nullptr;v=std::strtof(t.c_str(),&e);uint32_t u;std::memcpy(&u,&v,4);if(*e||(u&0x7f800000u)==0x7f800000u||v>.25f||v<-.25f)return no("shift");}
             if(s>>rest)return no("shift");
             d.shift[d.shiftCount++]=x;
+        }else if(key=="tip"){ // hair tips that move
+            if(d.tipCount>=tips)return no("too many tips");
+            long index=-1;int anchor=-1,on=-1;if(!(s>>index>>anchor>>on)||on<0||on>1)return no("tip");
+            Tip x{boneAt(index),anchor,on==1,{},{},{},0,0,0};
+            if(anchor<0||anchor>=(on?d.extraCount:roles)||!freeLeaf(x.bone,d))return no("tip");
+            float v[13];for(float& q:v){std::string t;if(!(s>>t))return no("tip");char* e=nullptr;q=std::strtof(t.c_str(),&e);uint32_t u;std::memcpy(&u,&q,4);if(*e||(u&0x7f800000u)==0x7f800000u)return no("tip");}
+            if(s>>rest)return no("tip");
+            for(int k=0;k<3;++k){x.mid[k]=v[k];x.lay[k]=v[3+k];x.wet[k]=v[6+k];if(v[k]>4.f||v[k]<-4.f||v[6+k]>.03f||v[6+k]<-.03f)return no("tip");}
+            const float l=x.lay[0]*x.lay[0]+x.lay[1]*x.lay[1]+x.lay[2]*x.lay[2];if(l<.98f||l>1.02f)return no("tip");
+            for(int k=9;k<12;++k)if(v[k]<0||v[k]>.03f)return no("tip");
+            x.fwd=v[9];x.back=v[10];x.side=v[11];x.hz=v[12];if(!(x.hz>=1.f&&x.hz<=8.f))return no("tip");d.tip[d.tipCount++]=x;
         }else return no("unknown line");
     }
     if(!head||!end)return no("incomplete");
@@ -100,7 +112,7 @@ inline bool load(const std::filesystem::path& p) noexcept {
         // Once for each character: a parked coat of this one may be reading them right now.
         auto& t=modmee::coat::tables[modmee::coat::mainTables];static std::array<bool,2> filled{};
         if(!filled[modmee::coat::mainTables]){
-            std::memcpy(t.extra,d.extra,sizeof d.extra);std::memcpy(t.shift,d.shift,sizeof d.shift);t.extraCount=d.extraCount;t.shiftCount=d.shiftCount;filled[modmee::coat::mainTables]=true;
+            std::memcpy(t.extra,d.extra,sizeof d.extra);std::memcpy(t.shift,d.shift,sizeof d.shift);std::memcpy(t.tip,d.tip,sizeof d.tip);t.tipCount=d.tipCount;t.extraCount=d.extraCount;t.shiftCount=d.shiftCount;filled[modmee::coat::mainTables]=true;
         }
         kPicture=d.picture;
         inUse=x;return true;

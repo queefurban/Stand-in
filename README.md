@@ -2,7 +2,7 @@
 
 Play GTA VI with your own avatar as Jason or Lucia. Stand-In turns a VRM file into a character the game can use: with fingers, face, swinging ears and tails, and wings that hang. Everything runs on your own PC and nothing is uploaded. Once a day it looks on GitHub for a newer version; you can turn that off in Settings.
 
-**New in 2.4.0: fur.** A coat of up to 296,000 real hairs for any furry avatar, in its own colours and glow. It moves with the body, Jason and Lucia can both have one, and you see it on the 3D model while you change it. Convert and Install existing avatars once more to add it.
+**New in 2.5.0: fur.** A coat of up to 296,000 real hairs for any furry avatar, in its own colours and glow. It moves with the body, Jason and Lucia can both have one, and you see it on the 3D model while you change it. Convert and Install existing avatars once more to add it.
 
 It's made for humanoid avatars of any kind, furry ones above all, the way people have them for VRChat.
 
