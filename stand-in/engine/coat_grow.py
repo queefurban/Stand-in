@@ -19,6 +19,9 @@ def grow(o, tex, out, want=MOST, strength=1.0, log=print):
         a.J, a.W, a.S, a.F = keep
 
 
+RUFF = 0.005   # metres more at the neck
+
+
 def preview(x, to):
     """The same hairs for the window's 3D view (ui/preview-fur.js, readBuilt): small, and in the finished model's own axes."""
     n, C = len(x["tri"]), np.asarray(x["C"], float).reshape(-1, 3)[:, [0, 2, 1]] * [1, 1, -1]
@@ -69,6 +72,8 @@ def _grow(o, a, tex, out, want, strength, log):
     L, G = fur.lengths(sk, {k: opt[k] for k in fur_choice.RANGES})
     L = np.clip(L * 0.5 * np.clip(G, 0.25, 2.0), *LONG)
     L = L + a.share("Head") * 0.0025 * np.clip(G, 0, 2) * fur.st((np.linalg.norm(a.P - sk.nose, axis=1) - 0.03) / 0.05)   # short on the snout only, or the face looks shaved
+    neck = sk.smooth(a.share(*[n for n in a.names if n.startswith("Neck")]), 2)
+    L = L + RUFF * opt["ruff"] * neck * np.clip(G, 0, 2)
     L = L * opt["length"]
     w = dens * (mask > 0) * sk.area * (G[a.T].mean(1) >= 0.05)
     # skin that a coat, skirt or hood hides from every side gets no hairs: nobody sees them, others need them
@@ -161,7 +166,7 @@ def _grow(o, a, tex, out, want, strength, log):
     mix = lambda m: (m[x["tri"]] * x["bar"][..., None]).sum(1)
     x.update(body=mix(a.D).astype(np.float32), spring=mix(a.S).astype(np.float32), finger=mix(a.F).astype(np.float32), names=np.array(a.names), area=w.sum(),
              joints=np.array([repr({k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in j.items()}) for j in a.joints]),
-             wetmap=wetmap, sway=float(opt.get("sway", 1.0)), soft=float(opt.get("soft", 1.0)), P=a.P, T=a.T, UV=a.UV, N=a.N, w=w)
+             wetmap=wetmap, shade=float(opt["shade"]), sway=float(opt.get("sway", 1.0)), soft=float(opt.get("soft", 1.0)), P=a.P, T=a.T, UV=a.UV, N=a.N, w=w)
     np.savez_compressed(out, **x)
     preview(x, os.path.join(os.path.dirname(out), "model_coatpreview.bin"))
     log("DONE hairs", len(x["tri"]), "length mm", np.round(np.percentile(x["ln"] * 1000, [1, 50, 99]), 2), "width mm", np.round(np.percentile(x["wd"] * 1000, [1, 50, 99]), 2), "colours", len(np.unique(x["rgb"], axis=0)))

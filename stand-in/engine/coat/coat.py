@@ -76,28 +76,41 @@ def write_glb(t, picture, ibm, P, N, U, J, W, I):
     return struct.pack("<4s2I", b"glTF", 2, 28 + len(js) + len(bb)) + struct.pack("<2I", len(js), 0x4E4F534A) + js + struct.pack("<2I", len(bb), 0x004E4942) + bb
 
 
-def picture(out, col):
-    i = np.arange(len(col)); g = np.full((128, 128, 3), 128, np.uint8); g[i // COLS, i % COLS] = col
-    big = np.repeat(np.repeat(g, 32, 0), 32, 1); small = np.repeat(np.repeat(g, 16, 0), 16, 1)
-    (out / "source-4096.png").write_bytes(png(big)); (out / "canonical.rgb").write_bytes(small.tobytes())
-    r = subprocess.run([str(H / "bin/coat-picture.exe"), str(out / "canonical.rgb"), str(out / "native")], capture_output=True, text=True, creationflags=0x08000000)
+def along(m, px, shade):
+    """The tiles `px` wide, darker at the hair's root and a little lighter at its tip (root and tip lie at 6 and 26 of 32)."""
+    t = np.clip(((np.arange(px) + .5) * 32 / px - 6) / 20, 0, 1); gain = np.tile((1 - .30 * shade) * (1 - t) + (1 + .04 * shade) * t, len(m))[:, None, None]
+    b = np.repeat(np.repeat(m, px, 0), px, 1); b[..., :3] = np.rint(np.clip(b[..., :3] * gain, 0, 255)).astype(np.uint8); return b
+
+
+def native(out, pixels, name):
+    """Packs 2048 x 2048 pixels into the game's form: sha and key."""
+    (out / (name + ".rgb")).write_bytes(pixels.tobytes())
+    r = subprocess.run([str(H / "bin/coat-picture.exe"), str(out / (name + ".rgb")), str(out / name)], capture_output=True, text=True, creationflags=0x08000000)
     assert r.returncode == 0, r.stderr + r.stdout
-    t = (out / "native/picture.txt").read_text().splitlines()
+    t = (out / name / "picture.txt").read_text().splitlines()
     keys = [x.split()[1] for x in t if x.startswith("key ")]; own = int(next(x.split()[1] for x in t if x.startswith("own ")))
-    return SHA((out / "native/picture.ttpf").read_bytes()), "%016x" % int(keys[own], 16)
+    return SHA((out / name / "picture.ttpf").read_bytes()), "%016x" % int(keys[own], 16)
+
+
+def picture(out, col, shade=0.):
+    """The flat picture the coat is built and checked with. The shaded one of the finished coat takes its place in pack.py."""
+    i = np.arange(len(col)); g = np.full((128, 128, 3), 128, np.uint8); g[i // COLS, i % COLS] = col
+    (out / "source-4096.png").write_bytes(png(np.repeat(np.repeat(g, 32, 0), 32, 1)))
+    if shade: (out / "shaded.key").write_text(native(out, along(g, 16, shade), "shaded")[1])
+    return native(out, np.repeat(np.repeat(g, 16, 0), 16, 1), "native")
 
 
 WET = ((.72, 1.07), (.52, 1.15), (.36, 1.22))   # damp, wet, soaked: how bright (light, not colour numbers) and how strong the colours
 
 
-def wet(root, col):
+def wet(root, col, shade=0.):
     """The coat's picture for each wet step."""
     c = col / 255.; lin = np.where(c <= .04045, c / 12.92, ((c + .055) / 1.055) ** 2.4); i = np.arange(len(col))
     for k, (dark, s) in enumerate(WET):
         l = np.clip(lin @ (dark * (np.full((3, 3), (1 - s) / 3) + np.eye(3) * s)).T, 0, 1)
         w = np.rint(255 * np.where(l <= .0031308, 12.92 * l, 1.055 * np.maximum(l, 1e-9) ** (1 / 2.4) - .055)).astype(np.uint8)
         m = np.full((128, 128, 4), 255, np.uint8); m[..., :3] = w.mean(0).round(); m[i // COLS, i % COLS, :3] = w
-        (root / ("coat_wet%d.tex" % (k + 1))).write_bytes(struct.pack("<2I", 1024, 1024) + np.repeat(np.repeat(m, 8, 0), 8, 1).tobytes())
+        (root / ("coat_wet%d.tex" % (k + 1))).write_bytes(struct.pack("<2I", 1024, 1024) + along(m, 8, shade).tobytes())
 
 
 def exact(n):
@@ -135,13 +148,13 @@ def main():
     far = far_off(C.mean(1)); log('hairs far off the body %.1f %%' % (100 * far.mean())); assert far.mean() < .97, 'too much of this avatar is far from the body'
     C, nn = turn(C), turn(nn)
     glow = z["glow"] if "glow" in z.files else np.zeros((n, 3), np.uint8); lit = glow.max(1) > 24; col, tid, step = tiles(rgb, lit); err = np.abs(col[tid].astype(int) - rgb).max()
-    (root / "picture").mkdir(); psha, key = picture(root / "picture", col); log("colours", len(col), "off by at most", err, "of 255, picture key", key)
+    shade = float(z["shade"]) if "shade" in z.files else 0.; (root / "picture").mkdir(); psha, key = picture(root / "picture", col, shade); log("colours", len(col), "off by at most", err, "of 255, picture key", key)
     if lit.any():   # the same picture for the glow
         m = np.zeros((128, 128, 4), np.uint8); m[..., 3] = 255; num = np.maximum(np.bincount(tid, minlength=len(col)), 1); i = np.arange(len(col))
         g3 = np.stack([np.bincount(tid, glow[:, c].astype(float) * lit, minlength=len(col)) / num for c in range(3)], 1).round().astype(np.uint8); m[i // COLS, i % COLS, :3] = g3
         assert not (g3[tid[~lit]].max(1) > 0).any(), "a dark hair would glow"
         (root / "coat_e.tex").write_bytes(struct.pack("<2I", 1024, 1024) + np.repeat(np.repeat(m, 8, 0), 8, 1).tobytes()); log("glowing hairs", int(lit.sum()), "of", n, "colour off by median", int(np.median(np.abs(g3[tid[lit]].astype(int) - glow[lit]).max(1))))
-    wet(root, col)
+    wet(root, col, shade)
     sx, sy = tid % COLS * 32, tid // COLS * 32
     U = np.stack([np.stack((sx + 6, sy + 6), 1), np.stack((sx + 26, sy + 6), 1), np.stack((sx + 16, sy + 26), 1)], 1) / 4096.
     tj = json.loads((H / "template.json").read_text()); image = (root / "picture/source-4096.png").read_bytes()

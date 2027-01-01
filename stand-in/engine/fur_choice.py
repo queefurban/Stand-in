@@ -10,8 +10,8 @@ import numpy as np
 
 from vrm_prep import tokens
 
-DEFAULT = dict(amount=0, mode="auto", parts={}, length=1.0, width=1.0, lift=1.0, messy=1.0, face=1.0, body=1.0, limbs=1.0, tail=1.0, sway=1.0, soft=1.0)
-RANGES = dict(amount=(0, 100), length=(0.4, 2.0), width=(0.5, 2.0), lift=(0.0, 2.0), messy=(0.0, 2.0), face=(0.0, 2.0), body=(0.0, 2.0), limbs=(0.0, 2.0), tail=(0.0, 2.0), sway=(0.0, 1.5), soft=(0.5, 2.0))   # sway: how strongly the fur moves, soft: how slowly it swings
+DEFAULT = dict(amount=0, mode="auto", parts={}, length=1.0, width=1.0, lift=1.0, messy=1.0, face=1.0, body=1.0, limbs=1.0, tail=1.0, ruff=1.0, shade=1.0, sway=1.0, soft=1.0)
+RANGES = dict(amount=(0, 100), length=(0.4, 2.0), width=(0.5, 2.0), lift=(0.0, 2.0), messy=(0.0, 2.0), face=(0.0, 2.0), body=(0.0, 2.0), limbs=(0.0, 2.0), tail=(0.0, 2.0), ruff=(0.0, 2.0), shade=(0.0, 2.0), sway=(0.0, 1.5), soft=(0.5, 2.0))   # ruff: extra length at the neck, shade: how much darker the roots are, sway: how strongly the fur moves, soft: how slowly it swings
 
 # word -> what it is. The first of the material's words that is in one of these decides, "no" before "yes".
 NO = {

@@ -214,8 +214,8 @@ void readLead(uint64_t now){ // script thread, once a second
 }
 struct Channel {
 // Whose coat this channel moves, and whether that one isn't played just now. Both only change while no coat is on it, or without a new wearer.
-std::atomic<int> person{0};std::atomic<bool> staying{false},ownFault{false},coatAway{false};
-float cameraGap=-1;modmee::coat::Fold fold;
+std::atomic<int> person{0};std::atomic<bool> staying{false},ownFault{false},coatAway{false},headAway{false}; // all of it; only head and neck (first person)
+float cameraGap=-1;modmee::coat::Fold fold;modmee::coat::HeadFold headFold;
 modmee::coat::Wire* wire() const {return coatWire[person.load()].load();}
 std::atomic<bool>& fault(){return staying.load()?ownFault:fullPhysicsFault;}
 uint64_t skinAge() const {const auto* w=wire();const uint64_t at=w?w->word[5].load():0,now=private_ms();return !w||w->word[6].load()!=wearer.load()?~0ull:now>at?now-at:0;}
@@ -296,7 +296,7 @@ void askSkin(uint64_t who){ // only the coat's own channel ever asks
     modmee::coat::Use tables(person.load());
     const auto had=wearer.exchange(who);
     if(auto* w=wire())if(who || had){if(who)modmee::coat::sayWants(*w);w->word[modmee::coat::holdWord].store(uint64_t(coatHold.load())+1);w->word[modmee::coat::words-1].store(who);}
-    if(!who){coatAway.store(false);if(had)if(auto* w=wire())w->word[modmee::coat::carriedWord].store(0);}
+    if(!who){coatAway.store(false);headAway.store(false);if(had)if(auto* w=wire())w->word[modmee::coat::carriedWord].store(0);}
 }
 // Only the current skeleton's own callback reads its matrix. A recycled
 // pointer, changed binding or incomplete snapshot leaves the local pose alone.
@@ -424,6 +424,7 @@ bool run(uintptr_t obj){
     }
     const int coatRoot=frame.strictCoatRoot && bones>0?map[modmee::coat::bone[0].index]:-1;
     if(coatRoot>=0 && coatRoot<n)fold.before(reinterpret_cast<float*>(buf)+12*coatRoot);
+    if(frame.strictCoatRoot)headFold.before(reinterpret_cast<float*>(buf),n);
     xil::fur_multi::Lease fullLease{};
     bool fullIds=false;
     if(frame.strictCoatRoot){
@@ -540,7 +541,7 @@ bool run(uintptr_t obj){
         if(skin.age>=0)++dressed;else ++undressed;
         if(coatAway.load() && coatRoot>=0 && coatRoot<n){
             fold.after(reinterpret_cast<float*>(buf)+12*coatRoot);update(obj);++foldedPoses;
-        }
+        }else if(headAway.load() && !staying.load() && headFold.after(reinterpret_cast<float*>(buf),map,n,bones,skin))update(obj);
     }
     return true;
 }
@@ -697,13 +698,20 @@ void cameraLook(const StSkel& a){
     vise::NativeCall c{};
     float m[16];
     if(a.n<1 || a.n>2048 || a.count>4096 || !a.emtx || !safe_read(a.buf,body,size_t(2*a.n+1)*48) || !safe_read(a.slot_tab(),map,size_t(a.count)*2) ||
-       !safe_read(a.emtx,m,sizeof m) || !call(0x13D4BE90ACAD1FDAULL,c)){coatAway.store(false);cameraGap=-1;return;} // GET_FINAL_RENDERED_CAM_COORD
+       !safe_read(a.emtx,m,sizeof m) || !call(0x13D4BE90ACAD1FDAULL,c)){coatAway.store(false);headAway.store(false);cameraGap=-1;return;} // GET_FINAL_RENDERED_CAM_COORD
     const vise::Vec3 v=c.return_vec3();
     const float cam[3]={v.x,v.y,v.z};
     const auto at=coords_of(real_player_ped()); // `sample` lets only the player through here
-    if(!modmee::coat::stand(m,at.x,at.y,at.z)){coatAway.store(false);cameraGap=-1;return;}
+    if(!modmee::coat::stand(m,at.x,at.y,at.z)){coatAway.store(false);headAway.store(false);cameraGap=-1;return;}
     const float last=cameraGap;
     cameraGap=modmee::coat::nearest(body,map,a.n,int(a.count),m,cam);
+    const float head=modmee::coat::headGap(body,map,a.n,int(a.count),m,cam);
+    const bool inside=coatNear.load()>0 && modmee::coat::inHead(headAway.load(),head);
+    if(inside!=headAway.load()){
+        headAway.store(inside);static unsigned told=0;
+        if(told++<200)logf("fur coat: first person: %s, camera %.2f m from the head",inside?"fur of head and neck away, the rest stays":"fur of head and neck back",head);
+    }
+    if(inside){coatAway.store(false);return;}
     const bool was=coatAway.load(),is=modmee::coat::away(was,was || last<0?cameraGap:modmee::coat::ahead(last,cameraGap,coatNear.load()*.01f),coatNear.load()*.01f);
     if(is!=was){coatAway.store(is);static unsigned said=0;if(said++<200)logf("private F2 V60: coat %s, camera %.2f m from the body",is?"away":"back",cameraGap);}
 }
@@ -712,7 +720,7 @@ uint64_t nextFitAudit=0;
 unsigned fitAudits=0;
 unsigned tipLate[28]{},tipLooks=0;float tipMost[28]{};
 void fitAudit(const StSkel& a,const StSkel& b,uint64_t now){
-    if(now<nextFitAudit || fitAudits>=1800 || coatAway.load())return;
+    if(now<nextFitAudit || fitAudits>=1800 || coatAway.load() || headAway.load())return;
     nextFitAudit=now+2000;
     static float body[(2*2048+1)*12],coat[(2*2048+1)*12];
     static int16_t bodyMap[4096],coatMap[4096];
@@ -775,7 +783,7 @@ bool sample(uintptr_t source,uintptr_t model,int layerKind=-1,int depth=1,bool s
             // A missing service leaves the ordinary skeleton path intact.
             if(hl_jh_find(g_hl_jh[0]) && hl_jh_find(g_hl_jh[1]))hl_jh_ready();
         }
-        else {measure(a,b,now);audit(a,b,now);if(strictCoatRoot){readLead(now);if(staying.load())coatAway.store(false);else cameraLook(a);coatAudit(a,b,now);fitAudit(a,b,now);}}
+        else {measure(a,b,now);audit(a,b,now);if(strictCoatRoot){readLead(now);if(staying.load()){coatAway.store(false);headAway.store(false);}else cameraLook(a);coatAudit(a,b,now);fitAudit(a,b,now);}}
     }
     if(bound){
         if(seen!=before){seen=before;lastCapture=now;}

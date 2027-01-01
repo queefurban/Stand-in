@@ -313,6 +313,54 @@ struct Fold {
         std::memcpy(size,rootLocal+8,12);for(int i=0;i<3;++i)rootLocal[8+i]=tiny;on=true;
     }
 };
+// First person: the camera sits in the head. Every bone of the coat that belongs to head or neck is made tiny, so
+// its hairs shrink to nothing; all others stay where they are. Undone before the next pose.
+inline constexpr int headRole=17,neckRole=22;
+inline constexpr float headNear=.24f; // as the avatar mod: in below this, out above 1.7 times that
+struct HeadFold {
+    float was[bones][12],set[bones][12];int slot[bones]{},count_=0;
+    void before(float* buf,int n){
+        for(int i=0;i<count_;++i){float* l=buf+12*slot[i];
+            if(slot[i]<n)for(int k=0;k<12;++k)if(l[k]==set[i][k])l[k]=was[i][k];} // what has been written anew since stays
+        count_=0;
+    }
+    static void which(const Skin& s,bool* head){
+        auto of=[](int r){return r==headRole||r==neckRole;};
+        for(int i=0;i<bones;++i)head[i]=false;
+        for(int r:{headRole,neckRole})head[role[r].bone]=true;
+        for(int k=0;k<extraCount;++k)if(of(extra[k].anchor))head[extra[k].bone]=true;
+        for(int k=0;k<shiftCount;++k)if(of(shift[k].onExtra?extra[shift[k].anchor].anchor:shift[k].anchor))head[shift[k].bone]=true;
+        for(int k=0;k<tipCount;++k)if(of(tip[k].onExtra?extra[tip[k].anchor].anchor:tip[k].anchor))head[tip[k].bone]=true;
+    }
+    // After the skeleton update; update again if true.
+    bool after(float* buf,const int16_t* map,int n,int count,const Skin& s){
+        count_=0;if(!buf||!map||n<1)return false;
+        bool head[bones];which(s,head);Xf w[bones];bool ok[bones];
+        for(int i=0;i<bones;++i){const int b=bone[i].index,at=b<count?map[b]:-1;ok[i]=at>=0&&at<n&&load(buf+12*(n+1+at),w[i]);}
+        // a place the coat shares with a bone of the body can't be folded: the body part under it would go too
+        for(int i=0;i<bones;++i)if(head[i]&&ok[i])for(int k=0;k<bones;++k)if(k!=i&&!head[k]&&ok[k]&&map[bone[k].index]==map[bone[i].index]){head[i]=false;break;}
+        constexpr float tiny=.001f;
+        for(int i=0;i<bones;++i){
+            const int p=bone[i].parent;if(p<0||!ok[i]||!ok[p]||!(head[i]||head[p])||map[bone[i].index]==map[bone[p].index])continue;
+            bool seen=false;for(int k=0;k<count_;++k)seen|=slot[k]==map[bone[i].index];if(seen)continue;
+            float* l=buf+12*map[bone[i].index];std::memcpy(was[count_],l,48);
+            const Xf& P=w[p];const float ps=head[p]?tiny:1.f;float d[3];for(int a=0;a<3;++a)d[a]=w[i].at[a]-P.at[a];back(P.q,d,d);
+            for(int a=0;a<3;++a){l[4+a]=d[a]/(P.size[a]*ps);l[8+a]=w[i].size[a]*(head[i]?tiny:1.f)/(P.size[a]*ps);}
+            std::memcpy(set[count_],l,48);slot[count_++]=map[bone[i].index];
+        }
+        return count_>0;
+    }
+};
+inline float headGap(const float* body,const int16_t* map,int n,int count,const float* m,const float* cam){
+    const int b=bone[role[headRole].bone].index,slot=b<count?map[b]:-1;Xf x;
+    if(slot<0 || slot>=n || !load(body+12*(n+1+slot),x))return 1e9f;
+    float r=0;for(int a=0;a<3;++a){const float d=x.at[0]*m[a]+x.at[1]*m[4+a]+x.at[2]*m[8+a]+m[12+a]-cam[a];r+=d*d;}
+    return std::sqrt(r);
+}
+inline bool inHead(bool was,float d){
+    uint32_t u;std::memcpy(&u,&d,4);
+    return (u&0x7f800000u)!=0x7f800000u && d<headNear*(was?1.7f:1.f);
+}
 // How far is `p` from the body's middle lines (trunk, head, arms), in metres?
 inline float gap(const float* p,const float* a,const float* b){
     float d[3],v[3],l=0,t=0,r=0;
@@ -321,12 +369,12 @@ inline float gap(const float* p,const float* a,const float* b){
     for(int i=0;i<3;++i){const float x=v[i]-t*d[i];r+=x*x;}
     return std::sqrt(r);
 }
-inline constexpr int lineBones[]={1,435,307,186,166,119,394,374,327};
+inline constexpr int lineBones[]={1,27,50,35,40,43,38,42,44}; // places in `bone`, the same for both characters
 inline constexpr int lines[][2]={{0,1},{1,2},{1,3},{3,4},{4,5},{1,6},{6,7},{7,8}};
 inline float nearest(const float* body,const int16_t* map,int n,int count,const float* m,const float* cam){
     float p[std::size(lineBones)][3];bool ok[std::size(lineBones)]{};
     for(size_t i=0;i<std::size(lineBones);++i){
-        const int b=lineBones[i],slot=b<count?map[b]:-1;Xf x;
+        const int b=bone[lineBones[i]].index,slot=b<count?map[b]:-1;Xf x;
         if(slot<0 || slot>=n || !load(body+12*(n+1+slot),x))continue;
         for(int a=0;a<3;++a)p[i][a]=x.at[0]*m[a]+x.at[1]*m[4+a]+x.at[2]*m[8+a]+m[12+a];
         ok[i]=true;

@@ -68,6 +68,7 @@ class Grid {
 
 // skin: P N (game size, metres), T, part (per triangle), mesh (per triangle), J W (4 per point), joints: {dir,len,group,kind,head,hand,foot,eye} flat arrays,
 // parts: [{id, kind}], nose/head/eye/up/ahead/palms, meshes: [{first point, inverse matrices per joint, colour picture}]
+const RUFF = 0.005;   // as in engine/coat_grow.py
 export function prepare(s) {
   const n = s.P.length / 3, m = s.T.length / 3, P = s.P, N = s.N, T = s.T, J = s.joints;
   // points at the same place are one point
@@ -167,7 +168,9 @@ export function prepare(s) {
       eyeFar[t] = d; if (d < 0.0025) mask[t] = 0;
     }
   }
-  return { ...s, n, m, lay, len, longer, headShare, eyeFar, region, area, fn, mid, mask, open: null, openFor: '' };
+  const neck = new Float32Array(n); if (J.neck) for (let i = 0; i < n; i++) neck[i] = share(i, J.neck);
+  smooth(neck, 1, 2);
+  return { ...s, n, m, lay, len, longer, neck, headShare, eyeFar, region, area, fn, mid, mask, open: null, openFor: '' };
 }
 
 // inside the mouth, in folds, under clothes: one straight look and four tilted ones, as in fur.py
@@ -205,7 +208,7 @@ export function grow(s, f) {
   for (let t = 0; t < m; t++) furry[t] = s.mask[t] > 0 && dens[s.part[t]] > 0 && !s.cut[t] && s.area[t] > 1e-10 ? 1 : 0;
   openings(s, gone, furry); covered(s, furry, gone, dens);
   const opt = [f.body, f.face, f.limbs, f.tail], L = new Float32Array(s.n), G = new Float32Array(s.n), amount = Math.min(1, f.amount / 100);
-  for (let i = 0; i < s.n; i++) { let g = 0; for (let k = 0; k < 4; k++) g += s.region[i * 4 + k] * opt[k]; G[i] = g; L[i] = clamp(s.len[i] * 0.5 * clamp(g, 0.25, 2), ...LONG) * f.length + s.longer[i] * clamp(g, 0, 2) * f.length; }
+  for (let i = 0; i < s.n; i++) { let g = 0; for (let k = 0; k < 4; k++) g += s.region[i * 4 + k] * opt[k]; G[i] = g; L[i] = clamp(s.len[i] * 0.5 * clamp(g, 0.25, 2), ...LONG) * f.length + (s.longer[i] + RUFF * (f.ruff ?? 1) * s.neck[i]) * clamp(g, 0, 2) * f.length; }
   const sum = new Float64Array(m); let tot = 0, all = 0;   // the face gets more hairs, most around the eyes
   for (let t = 0; t < m; t++) {
     if (furry[t] && s.open[t] && !s.cover[t] && (G[T[t * 3]] + G[T[t * 3 + 1]] + G[T[t * 3 + 2]]) / 3 >= 0.05) {

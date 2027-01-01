@@ -9311,6 +9311,41 @@ mod tests {
     use super::*;
 
     #[test]
+    fn car_pose_blends_and_comes_back() {
+        let mut s = Sit::default();
+        assert_eq!((s.ask(None), s.step(0.1)), (false, 0.0));
+        assert!(s.ask(Some(-1.0)) && !s.ask(Some(-1.0)));
+        let (mut was, mut n) = (0.0f32, 0);
+        while was > -1.0 {
+            let x = s.step(1.0 / 60.0);
+            assert!(x <= was && was - x < 0.04, "no jump: {was} {x}");
+            (was, n) = (x, n + 1);
+            assert!(n < 60);
+        }
+        // the other side only after the middle
+        assert!(!s.ask(Some(1.0)) && s.step(0.02) == -1.0);
+        assert!(s.ask(None));
+        for _ in 0..60 { s.step(1.0 / 60.0); }
+        assert_eq!(s.step(f32::NAN), 0.0);
+        s.ask(Some(1.0));
+        for _ in 0..60 { s.step(1.0 / 60.0); }
+        assert_eq!(s.step(0.0), 1.0);
+    }
+
+    #[test]
+    fn car_pose_turns_only_the_tails_root() {
+        let j = |side, depth, n| SprMood { side, depth, n, ax: [0.0, 1.0] };
+        let sat = |sit| MoodPose { wag: 1.0, phase: 1.5, sit, ..MOOD_REST };
+        let back = [0.0, 1.0, 0.0];
+        let left = spr_mv(&mood_turn(&sat(1.0), &j(0, 0, 11)).unwrap(), back);
+        let right = spr_mv(&mood_turn(&sat(-1.0), &j(0, 0, 11)).unwrap(), back);
+        // x = the character's left
+        assert!((left[0] - 0.342).abs() < 1e-3 && (right[0] + 0.342).abs() < 1e-3 && left[2].abs() < 1e-6, "{left:?} {right:?}");
+        for d in 1..11 { assert!(mood_turn(&sat(1.0), &j(0, d, 11)).is_none(), "no wag while sitting"); }
+        for side in [-1, 1, 2, -2] { assert_eq!(mood_turn(&sat(1.0), &j(side, 0, 3)), mood_turn(&sat(0.0), &j(side, 0, 3))); }
+    }
+
+    #[test]
     fn glb_to_bind_fits_cm_and_tall_scales_accurately() {
         // Real Jason bind positions (pelvis, head, L/R upper arms, L/R feet).
         let jason: [[f32; 3]; 6] = [
@@ -10826,8 +10861,10 @@ struct MoodPose {
     phase: f32,
     /// How many times harder the tail is held in shape: a limp tail doesn't wag, it trails behind.
     firm: f32,
+    /// Sitting in a car: how far the tail is to the side, -1 (right) to 1 (left).
+    sit: f32,
 }
-const MOOD_REST: MoodPose = MoodPose { ear: [[0.0; 2]; 2], up: 0.0, wag: 0.0, wing: 0.0, phase: 0.0, firm: 1.0 };
+const MOOD_REST: MoodPose = MoodPose { ear: [[0.0; 2]; 2], up: 0.0, wag: 0.0, wing: 0.0, phase: 0.0, firm: 1.0, sit: 0.0 };
 static MOOD_NOW: viper_rt::sys::Mutex<MoodPose> = viper_rt::sys::Mutex::new(MOOD_REST);
 
 fn spr_sin(x: f32) -> f32 {
@@ -10860,7 +10897,8 @@ fn mood_turn(m: &MoodPose, j: &SprMood) -> Option<SprM3> {
         let even = if n <= 2.0 { 1.0 / n } else { (if d == 0 { 0.5 } else { 1.0 }) / n };
         let share = even + (2.0 * (n - d as f32) / (n * (n + 1.0)) - even) * base;
         let wag = if n <= 2.0 { m.wag.min(0.56) } else { m.wag };
-        (m.up * up, 0.0, wag * spr_sin(a) * share)
+        let aside = if d == 0 { -SIT_TAIL * m.sit } else { 0.0 };
+        (m.up * up, 0.0, wag * (1.0 - m.sit.abs()) * spr_sin(a) * share + aside)
     };
     if x.abs() + y.abs() + z.abs() < 1e-4 {
         return None;
@@ -11003,6 +11041,7 @@ impl Feel {
             wing: mix(self.pose.wing,wing.clamp(-12.0,12.0)*rad),
             phase:self.phase,
             firm: mix(self.pose.firm,1.0 + tail_gain.min(1.0) * (2.2 * self.happy).max(1.2 * self.angry).max(0.8 * self.focus)),
+            sit: 0.0,
         };
     }
 }
@@ -11010,6 +11049,7 @@ impl Feel {
 struct GameMood {
     skel: usize,
     feel: Feel,
+    sit: Sit,
     last: u64,
     hp: f32,
     hp_at: u64,
@@ -11022,6 +11062,46 @@ static GAME_MOODS: viper_rt::sys::Mutex<Vec<GameMood>> = viper_rt::sys::Mutex::n
 static MOOD_PLAYER: viper_rt::sys::Mutex<(usize, bool, u32)> = viper_rt::sys::Mutex::new((0, false, 0));
 pub fn mood_player(ped: usize, aim: bool, wanted: u32) {
     *MOOD_PLAYER.lock() = (ped, aim, wanted);
+}
+
+/// The car pose (Shift+F3), off at every start: the tail beside the seat and the wings' skin closer to the back.
+pub static NATIVE_SIT: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+/// 20 degrees at the tail's root, and how much closer to the middle the free skin of the wings is asked to hang.
+const SIT_TAIL: f32 = 0.349_066;
+const SIT_FOLD: f32 = 0.45;
+const SIT_TIME: f32 = 0.8;
+#[derive(Clone, Copy, Default)]
+struct Sit {
+    asked: u64,
+    want: bool,
+    side: f32,
+    at: f32,
+}
+impl Sit {
+    /// The seat's side (see `MoodPose::sit`), None = not in a car. True when that is new.
+    fn ask(&mut self, seat: Option<f32>) -> bool {
+        let new = self.want != seat.is_some();
+        self.want = seat.is_some();
+        // from one side to the other only by way of the middle
+        if let Some(s) = seat.filter(|_| self.at == 0.0) {
+            self.side = s;
+        }
+        new
+    }
+    fn step(&mut self, dt: f32) -> f32 {
+        let d = (if dt.is_finite() { dt.clamp(0.0, 0.1) } else { 0.0 }) / SIT_TIME;
+        self.at = (self.at + if self.want { d } else { -d }).clamp(0.0, 1.0);
+        self.side * self.at * self.at * (3.0 - 2.0 * self.at)
+    }
+}
+/// In a vehicle with four wheels or more: the side towards the middle of the car. Anything unknown counts as no car.
+fn sit_seat(ped: &Ped<'_>) -> Option<f32> {
+    let v = ped.vehicle().ok().flatten()?;
+    if v.wheel_count().ok()? < 4 {
+        return None;
+    }
+    let driver = v.occupant(crate::vehicles::Seat::Driver).ok().flatten().is_some_and(|d| d.entity().address() == ped.entity().address());
+    Some(if driver { -1.0 } else { 1.0 })
 }
 
 /// Works out the mood of the character being ticked (after `game_face`).
@@ -11043,7 +11123,7 @@ fn game_mood(skel: usize, ped: &Ped<'_>, now: u64, si_gp: [Option<f32>;5]) {
             if g.len() >= 8 {
                 g.remove(0);
             }
-            g.push(GameMood { skel, feel: Feel::new(), last: now, hp: -1.0, hp_at: 0, since: now, sum: [0.0; 8] });
+            g.push(GameMood { skel, feel: Feel::new(), sit: Sit::default(), last: now, hp: -1.0, hp_at: 0, since: now, sum: [0.0; 8] });
             g.len() - 1
         }
     };
@@ -11072,7 +11152,20 @@ fn game_mood(skel: usize, ped: &Ped<'_>, now: u64, si_gp: [Option<f32>;5]) {
             *s += dt;
         }
     }
-    *MOOD_NOW.lock() = f.pose;
+    let mut pose = f.pose;
+    let who = MOOD_PLAYER.lock().0;
+    if who != 0 && who == ped.entity().address() {
+        if now.saturating_sub(m.sit.asked) >= 250 {
+            m.sit.asked = now;
+            let on = NATIVE_SIT.load(Relaxed);
+            let seat = if on { sit_seat(ped) } else { None };
+            if m.sit.ask(seat) {
+                crate::log!("car pose: {}", match seat { Some(s) if s < 0.0 => "on, tail to the right (driver)", Some(_) => "on, tail to the left (passenger)", None => "off" });
+            }
+        }
+        pose.sit = m.sit.step(dt);
+    }
+    *MOOD_NOW.lock() = pose;
     let t = now.saturating_sub(m.since);
     if t >= 60_000 {
         let s = m.sum;
@@ -11581,6 +11674,8 @@ struct ClothPt {
     share: f32,
 }
 struct SprCloth {
+    /// How much closer to the middle the free skin is asked to hang (car pose).
+    fold: f32,
     wind_air:Option<[f32;3]>,wind_free:Vec<bool>,
     nodes: Vec<ClothNode>,
     /// Two nodes, their distance, how firmly it is kept when pulled apart, and how firmly slack is drawn in (skin, not paper).
@@ -11752,7 +11847,7 @@ fn cloth_read(b: &[u8], nv: usize, nj: usize) -> Result<ClothFile, &'static str>
     let mut wind_free:Vec<bool>=nodes.iter().map(|n|!n.held&&!n.near_arm).collect();
     for &(i,j,_,_,_) in &links {let(i,j)=(i as usize,j as usize);if nodes[i].held{wind_free[j]=false}if nodes[j].held{wind_free[i]=false}}
     for t in &tris {if t.iter().any(|&i|nodes[i as usize].held){for &i in t{wind_free[i as usize]=false;}}}
-    let c = SprCloth { wind_air:None,wind_free, light: Vec::new(), base: alloc::vec![SPR_ONE; nn], x: alloc::vec![[0.0; 3]; nn], px: alloc::vec![[0.0; 3]; nn], loc: alloc::vec![[0.0; 3]; nn], loc_prev: alloc::vec![[0.0; 3]; nn], shown: nodes.iter().map(|n| n.pos).collect(), turn: alloc::vec![SPR_ONE; nn], near: alloc::vec![Vec::new(); nn], restarts: 0, gear: ClothGear::default(), nodes, links, tris, hinges, caps, arms, pts };
+    let c = SprCloth { fold: 0.0, wind_air:None,wind_free, light: Vec::new(), base: alloc::vec![SPR_ONE; nn], x: alloc::vec![[0.0; 3]; nn], px: alloc::vec![[0.0; 3]; nn], loc: alloc::vec![[0.0; 3]; nn], loc_prev: alloc::vec![[0.0; 3]; nn], shown: nodes.iter().map(|n| n.pos).collect(), turn: alloc::vec![SPR_ONE; nn], near: alloc::vec![Vec::new(); nn], restarts: 0, gear: ClothGear::default(), nodes, links, tris, hinges, caps, arms, pts };
     Ok(ClothFile { skin, shapes, c })
 }
 
@@ -11825,7 +11920,13 @@ impl SprCloth {
     /// Where the mesh was drawn before: skin and springs.
     fn old_places(&self, a: &[SprXf], g: &[SprXf], mut to: Vec<[f32; 3]>) -> Vec<[f32; 3]> {
         to.clear();
-        to.extend(self.nodes.iter().map(|n| spr_apply(&mix_xf(&n.skin, a), mix_springs(&n.joints, n.pos, g))));
+        to.extend(self.nodes.iter().map(|n| {
+            let mut p = n.pos;
+            if !n.held {
+                p[0] *= 1.0 - self.fold;
+            }
+            spr_apply(&mix_xf(&n.skin, a), mix_springs(&n.joints, p, g))
+        }));
         to
     }
 
@@ -13996,6 +14097,9 @@ impl SpringSim {
 
     fn mood_set(&mut self, m: &MoodPose) {
         self.mood_firm = m.firm;
+        if let Some(c) = self.cloth.as_mut() {
+            c.fold = SIT_FOLD * m.sit.abs();
+        }
         for i in 0..self.joints.len() {
             self.mood_m[i] = self.joints[i].mood.and_then(|j| mood_turn(m, &j));
         }

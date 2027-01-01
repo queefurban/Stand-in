@@ -223,8 +223,12 @@ view only. The light in the game is different, and Convert finds nose, eyelids, 
 The hairs are a coat of its own over the avatar, up to 296,000 of them. They take the colour and the glow of the skin
 they stand on, and they move with it: body, tail, ears, fingers, breathing and face. The slider sets how many. The
 panel says about how many that will be, and how many the last conversion has. Under Advanced settings: length,
-thickness, how far it stands off, messiness, length by region and density by part. Pictures with see-through areas are
+thickness, how far it stands off, messiness, darker roots, length by region, a longer neck ruff and density by part. Pictures with see-through areas are
 cut to their outline first, as always.
+
+In the game **F3** takes the fur off and on while the avatar stays, and **Shift+F3** switches the car pose (tail to the
+side, wings folded in while sitting in a car; off at every start). In first person the fur on head and neck is hidden,
+chest and arms keep theirs.
 
 There is nothing else to download for it. The fur is drawn by a small plugin that runs on
 [VISE](https://github.com/letilav0/VISE). When you press Install for an avatar with fur, Stand-In puts both into your

@@ -647,7 +647,7 @@ const list = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)
 const LEGS = { standard: 'Standard bones', 'separate leg bones': 'Separate leg bones, handled' };
 
 // ---------------------------------------------------------------- detailed fur
-const FUR_DEFAULT=Object.freeze({amount:0,mode:'auto',parts:{},length:1,width:1,lift:1,messy:1,face:1,body:1,limbs:1,tail:1,sway:1,soft:1});
+const FUR_DEFAULT=Object.freeze({amount:0,mode:'auto',parts:{},length:1,width:1,lift:1,messy:1,face:1,body:1,limbs:1,tail:1,ruff:1,shade:1,sway:1,soft:1});
 const FUR_KIND={eyes:'eyes',mouth:'mouth or teeth',nose:'nose',claws:'claws or hooves',horns:'horns',pads:'paw pads',clothes:'clothes',gear:'accessory',private:'left out',clear:'see-through',hair:'already hair',wings:'wing or feathers',fur:'fur',tufts:'modelled fluff',body:'most of the body',unsure:'not sure',loose:'no bones'};
 const COAT_MOST=296000,COAT_PER_CM2=16; // a coat of its own: as dense as the best one made by hand
 function furConfig(){return {...structuredClone(FUR_DEFAULT),...A?.settings?.fur};}
@@ -667,10 +667,10 @@ function furView(){
  const parts={},kinds={};
  for(const p of A.info.parts){kinds[p.id]=furGuess(p.id)[1];if(p.skinned&&furOn(f,p.id)>0)parts[p.id]=furOn(f,p.id);}
  const chains=A.swing_from?[]:A.info.chains.map(c=>({id:c.id,joints:c.joint_nodes,tails:c.joint_tails,kind:A.settings.chains[c.id]?.as||['tail','ears','hair','whiskers','wings'][c.kind]}));
- stage.growFur({fur:{...f,parts,mode:undefined},kinds,chains,height:A.info.height});
+ stage.growFur({fur:{...f,parts,mode:undefined,shade:undefined},kinds,chains,height:A.info.height});
 }
 const furTry={wind:0,wet:0};
-function furSway(){const f=furConfig();stage.swayFur?.({sway:f.sway,soft:f.soft,...furTry});}
+function furSway(){const f=furConfig();stage.swayFur?.({sway:f.sway,soft:f.soft,shade:f.shade,...furTry});}
 function furSaid(p){
  if(p===null)return furView();
  furStatus(false);
@@ -742,8 +742,8 @@ function drawFur(){
      make('p',{className:'small',textContent:'In the game the weather, water and the body itself move the fur. Pick a movement under Preview samples, below the model, to see it swing.'}));
    moving.ontoggle=()=>{if(moving.isConnected)drawFur.moving=moving.open;};
    const more=make('details',{className:'fur-advanced',open:drawFur.open===true},make('summary',{textContent:'Advanced settings'}),
-     slider('length','Length',.4,2,.05,pct),slider('width','Thickness of a hair',.5,2,.05,pct),slider('lift','Stands off the body',0,2,.05,pct),slider('messy','Messiness',0,2,.05,pct),
-     make('h4',{textContent:'Length by region'}),slider('face','Face',0,2,.05,pct),slider('body','Chest, back and belly',0,2,.05,pct),slider('limbs','Arms and legs',0,2,.05,pct),slider('tail','Tail',0,2,.05,pct));
+     slider('length','Length',.4,2,.05,pct),slider('width','Thickness of a hair',.5,2,.05,pct),slider('lift','Stands off the body',0,2,.05,pct),slider('messy','Messiness',0,2,.05,pct),slider('shade','Darker roots',0,2,.05,x=>x?pct(x):'Off'),
+     make('h4',{textContent:'Length by region'}),slider('face','Face',0,2,.05,pct),slider('body','Chest, back and belly',0,2,.05,pct),slider('limbs','Arms and legs',0,2,.05,pct),slider('ruff','Neck ruff',0,2,.05,x=>x?pct(x):'Off'),slider('tail','Tail',0,2,.05,pct));
    const on=order.filter(p=>furOn(f,p.id)>0);
    if(on.length>1){
      more.append(make('h4',{textContent:'Density by part'}));

@@ -264,8 +264,20 @@ impl CoatRun{
 struct Run{asked:Option<Activation>,armed:bool,coat:CoatRun,until:u64,next:u64,why:&'static str}
 impl Run{const NEW:Run=Run{asked:None,armed:false,coat:CoatRun{state:Coat::Off,since:0,sent:0,polled:0,ready_since:0,slow:false,showing:false,hidden:false},until:0,next:0,why:""};}
 static RUN:viper_rt::sys::Mutex<Run>=viper_rt::sys::Mutex::new(Run::NEW);
+/// F3: the fur off, the avatar on. Until F3 again, F2, or another character is played.
+static BARE:core::sync::atomic::AtomicBool=core::sync::atomic::AtomicBool::new(false);
+/// What the player is told.
+fn bare_press(on:bool,r:&Run,bare:bool)->(bool,&'static str){
+ if !on{return(bare,"Press F2 first, then F3 takes the fur off and on")}
+ if !r.armed||r.coat.state==Coat::Blocked{return(bare,"No fur here to switch, or it isn't on yet")}
+ (!bare,if bare{"Fur on"}else{"Fur off"})
+}
+pub fn press_fur(on:bool)->&'static str{
+ let r=RUN.lock();let was=BARE.load(SeqCst);let(now,said)=bare_press(on,&r,was);
+ BARE.store(now,SeqCst);crate::log!("fur coat: F3: {said}");said
+}
 /// F2 was pressed. From then on the coat is asked for as long as the avatar is on: again after a change of character, and as soon as the wardrobe is ready.
-pub fn pressed(on:bool){let mut r=RUN.lock();if on&&r.asked.is_none(){r.until=u64::MAX;r.next=0;r.why="";}}
+pub fn pressed(on:bool){BARE.store(false,SeqCst);let mut r=RUN.lock();if on&&r.asked.is_none(){r.until=u64::MAX;r.next=0;r.why="";}}
 /// The module took the request back: another character is played, or it has to start over.
 fn given_back(state:Option<IntentState>,command:&[u64;16],life:u64)->bool{
  state==Some(IntentState::Idle)&&seq(command[0])&&command[1]==ACT_MAGIC&&command[4]==life&&command[5..]==[0;11]
@@ -321,7 +333,7 @@ pub fn tick(g:&Game<'_>,on:bool,avatar:bool,swap:Option<&NativePedMeshSwap>){
  r.next=now+100;
  let provider=coat_state(a).ok();
  if provider==Some(IntentState::Idle)&&Mapping::<16>::open(ACT_ENV,ACT_PREFIX).and_then(|m|Ok((m.read()?,m.life))).is_ok_and(|(c,life)|given_back(provider,&c,life)){
-  crate::log!("fur coat: starts over");
+  crate::log!("fur coat: starts over");BARE.store(false,SeqCst);
   *r=Run{until:r.until,next:now+100,..Run::NEW};
   return
  }
@@ -333,7 +345,7 @@ pub fn tick(g:&Game<'_>,on:bool,avatar:bool,swap:Option<&NativePedMeshSwap>){
   }
  }
  // Once shown it stays through the short gaps when the game rebuilds the outfit.
- let want=on&&(avatar||r.coat.state!=Coat::Off);
+ let want=on&&!BARE.load(SeqCst)&&(avatar||r.coat.state!=Coat::Off);
  let before=r.coat;
  let step=r.coat.step(now,want,provider,Seen::Unknown);
  let sent=match step{Step::Show=>coat_command(a,true),Step::Hide=>coat_command(a,false),_=>Ok(())};
@@ -591,6 +603,17 @@ mod tests{
   let mut v=[0u64;32];v[0]=2;v[1]=0x313054414f434953;v[2]=1;v[3]=256;v[4]=7;v[5]=31;v[6]=1000;v[9]=person().kit_state();v[18]=5;v[19]=6;v[20]=70;v[21]=80;
   assert_eq!(child_of(&v,7,1001).ok(),Some(([5,6],70,80)));assert!(child_of(&v,8,1001).is_err());assert!(child_of(&v,7,1001+RUN_TTL).is_err());
   for (k,x) in [(0,3),(5,30),(9,1),(18,0),(20,0),(21,0)]{let mut w=v;w[k]=x;assert!(child_of(&w,7,1001).is_err(),"{k}");}
+ }
+ #[test]fn f3_takes_the_fur_off_and_on(){
+  let mut r=Run::NEW;
+  assert_eq!(bare_press(false,&r,false).0,false);assert_eq!(bare_press(true,&r,false).0,false);
+  r.armed=true;r.coat.state=Coat::On;let a=bare_press(true,&r,false);assert_eq!(a,(true,"Fur off"));assert_eq!(bare_press(true,&r,true),(false,"Fur on"));
+  r.coat.state=Coat::Blocked;assert!(!bare_press(true,&r,false).0);
+  // off and on again while the avatar stays
+  let mut c=CoatRun::default();use IntentState::*;
+  assert_eq!(c.step(0,true,Some(Armed),Seen::Unknown),Step::Show);c.step(100,true,Some(Ready),Seen::Separate);assert_eq!(c.state,Coat::On);
+  assert_eq!(c.step(5000,false,Some(Ready),Seen::Unknown),Step::Hide);assert_eq!(c.step(5100,false,Some(Armed),Seen::Unknown),Step::Nothing);assert_eq!(c.state,Coat::Off);
+  assert_eq!(c.step(6000,true,Some(Armed),Seen::Unknown),Step::Show);
  }
  #[test]fn the_coat_follows_the_avatar(){
   use IntentState::*;let mut c=CoatRun::default();

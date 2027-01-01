@@ -31,3 +31,9 @@ test('nothing under clothes, unless they are hidden; cut pieces lose their hair'
   const [w,s]=await make(true),under=w.grow(s,F()),free=w.grow(s,F({hidden:[1]}));assert.equal(free.hairs,296000);assert.ok(under.hairs<free.hairs*.75,String(under.area));
   s.cut.fill(1,0,s.m/4);s.cutName='x';const p=w.grow(s,F({hidden:[1]})).meshes[0].pos;for(let i=0;i<p.length;i+=9)assert.ok(p[i+1]>.74);
 });
+
+test('the ruff only lengthens the neck',async()=>{
+  const w=await load(),k=skin();k.joints.neck=new Uint8Array([1]);const s=w.prepare(k);s.cut=new Uint8Array(s.m);s.cutName='';
+  const l=(x)=>out(w.grow(s,F(x)).meshes[0])[1],off=l({ruff:0});assert.ok(l({ruff:1})>off+.004&&l({ruff:1})<off+.0062);assert.ok(l({ruff:2})>off+.008);
+  const [w2,s2]=await make();assert.deepEqual(w2.grow(s2,F({ruff:0})).meshes[0].pos,w2.grow(s2,F({ruff:2})).meshes[0].pos);
+});

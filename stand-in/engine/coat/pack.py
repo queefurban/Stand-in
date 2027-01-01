@@ -11,15 +11,17 @@ def main():
     T = person.table(json.loads(Path(sys.argv[3]).read_text())["target"]); z = np.load(sys.argv[2]); root = Path(sys.argv[1]); src = next((root / "tied").glob("additem-*")); old, new = src.name[8:], T["token"]
     job = root / "ready" / T["job"]; shutil.rmtree(root / "ready", ignore_errors=True); out = job / ("additem-" + new); out.mkdir(parents=True)
     names = [n % new for n in ("modmee_imp_%s_m", "modmee_imp_%s_m_full")]; was = [n % old for n in ("modmee_imp_%s_m", "modmee_imp_%s_m_full")]
+    key = flat = json.loads((root / "coat.json").read_text())["key"]; pic = src; own = lambda d, k: "key " + k in (d / "picture.txt").read_text(); assert own(src, flat)
+    if (root / "picture/shaded.key").exists(): pic, key = root / "picture/shaded", (root / "picture/shaded.key").read_text()   # darker roots: the coat was built with the flat picture
     man = json.loads((src / "manifest.txt").read_text()); shas, mtext = {}, (src / "manifest.txt").read_text().replace(old, new)
     for s in ("+hi", "", "+lo"):
         b = bytearray((src / (was[1] + s + ".zdd")).read_bytes()); m = man[was[1] + s]; at = m["joaat_at"]; assert hashlib.sha256(b).hexdigest() == m["sha256"] and struct.unpack_from("<I", b, at)[0] == joaat(was[1]) and b.count(struct.pack("<I", joaat(was[1]))) == 1
-        struct.pack_into("<I", b, at, joaat(names[1])); (out / (names[1] + s + ".zdd")).write_bytes(b); shas[s] = (len(b), hashlib.sha256(b).hexdigest(), at); mtext = mtext.replace(m["sha256"], shas[s][1])
+        struct.pack_into("<I", b, at, joaat(names[1])); k = struct.pack("<Q", int(flat, 16)); assert b.count(k) == 1; struct.pack_into("<Q", b, b.find(k), int(key, 16)); (out / (names[1] + s + ".zdd")).write_bytes(b); shas[s] = (len(b), hashlib.sha256(b).hexdigest(), at); mtext = mtext.replace(m["sha256"], shas[s][1])
     add = (src / "additem.txt").read_text(); assert mm3_64(was[1]) == int(re.search(r"^map \S+ \S+ (\S+)", add, re.M)[1], 16)
     add = add.replace("%08x" % joaat(was[0]), "%08x" % joaat(names[0])).replace("%016x" % mm3_64(was[1]), "%016x" % mm3_64(names[1])).replace(old, new); add = re.sub(r"^label .*$", "label Stand-In fur", add, flags=re.M)
     (out / "additem.txt").write_text(add, newline=""); (out / "manifest.txt").write_text(mtext, newline="")
-    for f in ("picture.ttpf", "picture.txt"): shutil.copyfile(src / f, out / f)
-    key = json.loads((root / "coat.json").read_text())["key"]; assert "key " + key in (out / "picture.txt").read_text()
+    for f in ("picture.ttpf", "picture.txt"): shutil.copyfile(pic / f, out / f)
+    assert own(out, key)
     B = json.loads((root / "bones.json").read_text()); role = {n: k for k, n in enumerate(T["roles"])}; role["Spine3"] = role["Spine2"]; springs = z["spring"].shape[1]; nm = z["names"].tolist()
     F = z["finger"].astype(float); x = z["root"][:, 0].astype(float); hand = {s: np.average(x, weights=z["body"][:, nm.index(s + "_Hand")] + 1e-12) for s in "LR"}; assert hand["L"] * hand["R"] < 0
     lines = ["standin-coat 1", "# Stand-In fur coat: fingerprints and moving parts. Written by the converter.", "picture " + key]

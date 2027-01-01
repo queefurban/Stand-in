@@ -9,9 +9,9 @@ const SWING = [['tail', .030, 3], ['ears', .009, 1], ['hair', .015, 0], ['whiske
 // one hair is one triangle, lit like the skin below it, a little darker at the root so single hairs can be told apart
 export function furMaterial() {
   const m = new THREE.MeshStandardMaterial({ roughness: .82, metalness: 0, side: THREE.DoubleSide });
-  m.userData.glow = { value: .25 }; m.userData.push = { value: null }; m.userData.wet = { value: 0 };
+  m.userData.glow = { value: .25 }; m.userData.push = { value: null }; m.userData.wet = { value: 0 }; m.userData.shade = { value: 1 };
   m.onBeforeCompile = (s) => {
-    s.uniforms.siGlow = m.userData.glow; s.uniforms.siPush = m.userData.push; s.uniforms.siWet = m.userData.wet;
+    s.uniforms.siGlow = m.userData.glow; s.uniforms.siPush = m.userData.push; s.uniforms.siWet = m.userData.wet; s.uniforms.siShade = m.userData.shade;
     s.vertexShader = 'uniform sampler2D siPush;\nattribute vec4 furColor;\nattribute vec4 furGlow;\nvarying vec4 siColor;\nvarying vec3 siShine;\n' + s.vertexShader.replace('#include <begin_vertex>', '#include <begin_vertex>\nsiColor = furColor; siShine = furGlow.rgb;')
       // only the tips are pushed, each by the bones its skin hangs on
       .replace('#include <project_vertex>', `vec4 mvPosition = modelViewMatrix * vec4(transformed, 1.0);
@@ -19,13 +19,13 @@ export function furMaterial() {
 if (furColor.a > .5) { vec3 p = vec3(0.0); for (int k = 0; k < 4; k++) p += skinWeight[k] * texelFetch(siPush, ivec2(int(skinIndex[k]), 0), 0).xyz; mvPosition.xyz += mat3(viewMatrix) * p; }
 #endif
 gl_Position = projectionMatrix * mvPosition;`);
-    s.fragmentShader = 'varying vec4 siColor;\nvarying vec3 siShine;\nuniform float siGlow;\nuniform float siWet;\n' + s.fragmentShader
-      .replace('#include <color_fragment>', 'diffuseColor.rgb = pow(siColor.rgb, vec3(2.2)) * mix(.62, 1.1, siColor.a) * mix(1.0, .36, siWet);')
+    s.fragmentShader = 'varying vec4 siColor;\nvarying vec3 siShine;\nuniform float siGlow;\nuniform float siWet;\nuniform float siShade;\n' + s.fragmentShader
+      .replace('#include <color_fragment>', 'diffuseColor.rgb = pow(siColor.rgb, vec3(2.2)) * mix(1.0 - .38 * siShade, 1.0 + .1 * siShade, siColor.a) * mix(1.0, .36, siWet);')
       .replace('#include <roughnessmap_fragment>', 'float roughnessFactor = roughness * mix(1.0, .6, siWet);')
       .replace('#include <normal_fragment_begin>', 'vec3 normal = normalize(vNormal); vec3 nonPerturbedNormal = normal;')
       .replace('#include <emissivemap_fragment>', 'totalEmissiveRadiance += min(pow(siShine, vec3(2.2)) * siGlow, vec3(siGlow));');
   };
-  m.customProgramCacheKey = () => 'standin-fur-v2';
+  m.customProgramCacheKey = () => 'standin-fur-v3';
   return m;
 }
 
@@ -77,12 +77,12 @@ export function skinOf(rest, { nodes, humanoid, height, kinds, chains, pixels, p
     if (swing.has(b)) {
       const p = rest.at.get(b), t = next.get(b) || b.children.find((c) => c.isBone), above = up1 && facts.get(up1);
       let d = t ? sub(rest.at.get(t), p) : null; if (!d || d.length() * scale < .002) d = swing.has(b.parent) && above ? above.dir.clone() : sub(p, rest.at.get(b.parent) || p);
-      const [kind, len, group] = SWING[swing.get(b)]; r = { dir: d.length() > 1e-6 ? d.normalize() : down, len, group, swing: 1, bare: kind === 'wings' ? 1 : 0, whisk: kind === 'whiskers' ? 1 : 0 };
+      const [kind, len, group] = SWING[swing.get(b)]; r = { dir: d.length() > 1e-6 ? d.normalize() : down, len, group, neck: up1 ? one(up1).neck || 0 : 0, swing: 1, bare: kind === 'wings' ? 1 : 0, whisk: kind === 'whiskers' ? 1 : 0 };
     } else if (n && !/Eye|jaw/.test(n)) {
       const to = ARMS[part] || LEGS[part], p = rest.at.get(b), end = to && at(side + to), group = n === 'head' ? 1 : /Arm|Leg|Hand|Foot|Toes|Thumb|Index|Middle|Ring|Little/.test(n) ? 2 : 0;
       let dir = end ? sub(end, p).normalize() : down;
       if (group === 2 && !end) dir = /Foot|Toes/.test(n) ? ahead.clone().addScaledVector(up, -.35).normalize() : (at(side + 'Hand') && at(side + 'LowerArm') ? sub(at(side + 'Hand'), at(side + 'LowerArm')).normalize() : down);
-      r = { dir, len: LEN[n] ?? LEN[part] ?? .006, group, head: n === 'head' ? 1 : 0, foot: /Foot|Toes/.test(n) ? 1 : 0, hand: /Hand|Thumb|Index|Middle|Ring|Little/.test(n) ? side : null };
+      r = { dir, len: LEN[n] ?? LEN[part] ?? .006, group, head: n === 'head' ? 1 : 0, neck: n === 'neck' ? 1 : 0, foot: /Foot|Toes/.test(n) ? 1 : 0, hand: /Hand|Thumb|Index|Middle|Ring|Little/.test(n) ? side : null };
     } else if (up1) { const p = one(up1); r = { ...p, eye: /Eye/.test(n || '') ? 1 : p.eye }; } else r = { dir: down, len: .018, group: 0 };
     facts.set(b, r); return r;
   };
@@ -91,14 +91,14 @@ export function skinOf(rest, { nodes, humanoid, height, kinds, chains, pixels, p
   for (const [o] of list) { n += o.geometry.attributes.position.count; m += o.userData.index.length / 3; j += o.skeleton.bones.length; }
   if (!n || n > 1.5e6) return null;
   const s = { P: new Float32Array(n * 3), N: new Float32Array(n * 3), UV: new Float32Array(n * 2), J: new Uint32Array(n * 4), W: new Float32Array(n * 4), T: new Uint32Array(m * 3), part: new Uint16Array(m), mesh: new Uint16Array(m), meshAt: new Uint16Array(n), parts: [], meshes: [], scale };
-  const J = s.joints = { dir: new Float32Array(j * 3), len: new Float32Array(j), group: new Uint8Array(j), head: new Uint8Array(j), foot: new Uint8Array(j), eye: new Uint8Array(j), swing: new Uint8Array(j), bare: new Uint8Array(j), whisk: new Uint8Array(j) }, hands = { left: new Uint8Array(j), right: new Uint8Array(j) };
+  const J = s.joints = { dir: new Float32Array(j * 3), len: new Float32Array(j), group: new Uint8Array(j), head: new Uint8Array(j), neck: new Uint8Array(j), foot: new Uint8Array(j), eye: new Uint8Array(j), swing: new Uint8Array(j), bare: new Uint8Array(j), whisk: new Uint8Array(j) }, hands = { left: new Uint8Array(j), right: new Uint8Array(j) };
   const p = new THREE.Vector3(), q = new THREE.Vector3(), v = new THREE.Vector3(), w = new THREE.Vector3(), objects = [];
   let n0 = 0, m0 = 0, j0 = 0;
   for (const [o, M] of list) {
     const g = o.geometry.attributes, count = g.position.count, k = objects.length, inverse = new Float32Array(M.length * 16);
     o.skeleton.bones.forEach((b, i) => {
       const f = one(b), a = j0 + i; f.dir.toArray(J.dir, a * 3); J.len[a] = f.len; J.group[a] = f.group;
-      for (const x of ['head', 'foot', 'eye', 'swing', 'bare', 'whisk']) J[x][a] = f[x] || 0; if (f.hand) hands[f.hand][a] = 1;
+      for (const x of ['head', 'neck', 'foot', 'eye', 'swing', 'bare', 'whisk']) J[x][a] = f[x] || 0; if (f.hand) hands[f.hand][a] = 1;
       M[i].clone().invert().toArray(inverse, i * 16);
     });
     const map = o.material.map, uv = map?.channel ? g['uv' + map.channel] : g.uv;
@@ -161,7 +161,7 @@ export class FurPreview {
       const o = s.patch(i, p.toArray(), lay.toArray(), up.toArray()), a = w.mesh.userData.push.image.data; for (let k = 0; k < 3; k++) { a[w.slot * 4 + k] = o[k] * this.unit; most = Math.max(most, Math.abs(o[k] - (w.was?.[k] ?? 0))); } w.was = [...o];
     });
     for (const h of this.hairs) h.userData.push.needsUpdate = true;
-    this.material.userData.wet.value = s.now; this.most = most;
+    this.material.userData.wet.value = s.now; this.material.userData.shade.value = s.shade ?? 1; this.most = most;
     return s.wind > 0 || most > 2e-6;
   }
   show(on) { for (const h of this.hairs) h.visible = on; }

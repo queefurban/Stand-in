@@ -3313,12 +3313,23 @@ pub fn register(m: &mut Mod) {
 
     m.menu(Key::F5, ReplaceMenu::new(shared.clone()));
 
-    m.action("skin_test", Key::F3, |g| {
+    let st = shared.clone();
+    m.action("fur", Key::F3, move |g| {
+        let on = st.borrow().replacer.is_enabled();
+        g.notify(viper::fur_coat::press_fur(on))
+    });
+    m.action("car_pose", viper::Chord::new(Key::F3).shift(), |g| {
+        let on = !viper::native_mesh::NATIVE_SIT.fetch_xor(true, core::sync::atomic::Ordering::Relaxed);
+        viper::log!("car pose: switched {} (Shift+F3)", if on { "on" } else { "off" });
+        g.notify(if on { "Car pose on" } else { "Car pose off" })
+    });
+    // how brightly the markings glow, in steps: no key of its own any more, `skin_test` under [keys] gives it one
+    m.unbound_action("skin_test", |g| {
         let m = &viper::native_mesh::GLOW_TEST;
         let next = (m.load(core::sync::atomic::Ordering::Relaxed) + 1) % viper::native_mesh::GLOW_TESTS;
         m.store(next, core::sync::atomic::Ordering::Relaxed);
         let name = viper::native_mesh::glow_name(next);
-        viper::log!("glow test {next} picked (F3, live): {name}");
+        viper::log!("glow test {next} picked (live): {name}");
         g.notify(&alloc::format!("Glow {next}: {name}"))
     });
 
