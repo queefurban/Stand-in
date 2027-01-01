@@ -6,7 +6,7 @@ import * as THREE from 'three';
 const EMOTIONS=['happy','sad','angry','relaxed','surprised'];
 const VISEMES=['VisOpen','VisSpread','VisRound'];
 const zero=()=>({face:false,mouth:false,ears:false,tail:false,wings:false});
-const gain=(x)=>Number.isFinite(+x)?Math.min(1.5,Math.max(0,+x)):1;
+const gain=(x)=>Number.isFinite(+x)?Math.min(2,Math.max(0,+x)):1;
 const bounded=(x,a,b)=>Math.max(a,Math.min(b,x));
 const rad=Math.PI/180, X=new THREE.Vector3(1,0,0), Z=new THREE.Vector3(0,0,1);
 const LOOP=6, smooth=x=>{x=bounded(x,0,1);return x*x*(3-2*x);};

@@ -409,10 +409,12 @@ def left_by_blink(a, sk, at, most=0.006):
     return np.array([tree.find_nearest(p, most)[0] is None for p in mid.tolist()])
 
 
-def cavities(sk, on):
-    """0 inside mouth, nostrils, ears' depths, folds and under clothes, 1 in the open: how much of what lies above is free."""
+def cavities(sk, on, at=None):
+    """0 inside mouth, nostrils, ears' depths, folds and under clothes, 1 in the open: how much of what lies above is free.
+    on: which triangles, looked at from their middle. With `at` (a place for each of the triangle numbers `on`): one answer for each place."""
     a = sk.a
-    out = np.ones(len(a.T))
+    each = list(zip(range(len(at)), on, at)) if at is not None else [(i, i, sk.mid[i]) for i in np.nonzero(on)[0]]
+    out = np.ones(len(at) if at is not None else len(a.T))
     # a mane, hair or ear that swings away shows the skin under it: on skin that stays it only counts when it lies right on top
     swing = [i for i, j in enumerate(a.joints) if j["kind"] not in (5, 6)] if a.S.shape[1] else []   # not the jaw and the eyes: the inside of the mouth stays bare
     loose = a.S[:, swing].sum(1)[a.T].mean(1) if swing else np.zeros(len(a.T))
@@ -432,22 +434,38 @@ def cavities(sk, on):
                 return np.inf
         return np.inf
     # five looks: straight out and four tilted ones
-    for i in np.nonzero(on)[0]:
+    for k, i, mid in each:
         n = sk.fn[i]
         s = unit(np.cross(n, [0.3, 0.5, 0.8]))
         t = np.cross(n, s)
-        o = sk.mid[i] + n * 0.0006
+        o = mid + n * 0.0006
         near = look(i, o, n, 0.05, 0.003)
         if near < 0.012:
-            out[i] = 0
+            out[k] = 0
             continue
         hit = sum(look(i, o, unit(n * 0.6 + d), 0.03) < 0.03 for d in (s, -s, t, -t)) + (near < 0.05)
-        out[i] = 1 - hit / 5
+        out[k] = 1 - hit / 5
     return out
 
 
-def bare(sk, part, furry, ids, kinds, eye_mid, log, picked):
-    """Per triangle 0..1: where a furry part has no fur after all. picked: parts the person chose by hand."""
+SHUT = 0.21   # no more of it free than this: covered
+SPOTS = np.array([(1, 1, 1), (4, 1, 1), (1, 4, 1), (1, 1, 4), (3, 3, 0.4), (0.4, 3, 3), (3, 0.4, 3)]) / np.array([3, 6, 6, 6, 6.4, 6.4, 6.4])[:, None]
+
+
+def rims(sk, on, least=2e-5):
+    """Triangles that are only partly covered, by a strap, a cuff or a mane lying on them: how much of each is free, NaN for all others.
+    Judged as a whole, such a one left a bald strip beside the strap, as wide as the triangle is big. Small ones can't."""
+    i = np.flatnonzero(on & (sk.area > least)); part = np.full(len(on), np.nan)
+    if len(i):
+        p = np.einsum("kc,tcd->tkd", SPOTS, sk.a.P[sk.a.T[i]])
+        free = (cavities(sk, np.repeat(i, len(SPOTS)), p.reshape(-1, 3)) > SHUT).reshape(len(i), -1).mean(1)
+        some = (free > 0) & (free < 1); part[i[some]] = free[some]
+    return part
+
+
+def bare(sk, part, furry, ids, kinds, eye_mid, log, picked, rim=None):
+    """Per triangle 0..1: where a furry part has no fur after all. picked: parts the person chose by hand.
+    rim: a list that takes what rims() says; these triangles stay in, and the caller judges hair by hair."""
     a, at = sk.a, sk.at
     n = len(a.T)
     m = np.ones(n)
@@ -478,7 +496,11 @@ def bare(sk, part, furry, ids, kinds, eye_mid, log, picked):
         off((stiff & on_head & (size < 0.6) & (pa < 0.03 * pa.sum()) & (np.arange(k) != body))[piece[a.T[:, 0]]] & ~tuft, "stiff loose pieces on the head")
     # the inside of the mouth, folds and what clothes cover
     open_ = cavities(sk, (m > 0) & furry)
-    off(open_ <= 0.21, "inside the mouth, in folds and under clothes")
+    shut = open_ <= SHUT
+    if rim is not None:
+        rim.append(rims(sk, (m > 0) & furry))
+        shut &= ~(rim[0] > 0)
+    off(shut, "inside the mouth, in folds and under clothes")
     # eyes: a rim around them, and the lids where they move
     eye = np.array([kinds.get(i) == "eyes" for i in ids] + [False])[part]
     turns = [i for i, j in enumerate(a.joints) if j["kind"] == 6]
@@ -524,7 +546,19 @@ def bare(sk, part, furry, ids, kinds, eye_mid, log, picked):
     if ring.any() and tip.any():
         cn, cr = np.median(T[tip], 0), np.median(T[ring], 0)
         if np.linalg.norm(cn - cr) > 0.10:
-            off((dn < 0.045) & (head > 0.5) & (np.linalg.norm(T - cn, axis=1) < 0.6 * np.linalg.norm(T - cr, axis=1)), "the nose")
+            like = np.nonzero((dn < 0.045) & (head > 0.5) & (np.linalg.norm(T - cn, axis=1) < 0.6 * np.linalg.norm(T - cr, axis=1)))[0]
+            if len(like):   # a nose is the same on both sides; a marking on one half of the face is not a nose
+                from mathutils.kdtree import KDTree
+                mid = 0.0 if abs(sk.nose[0]) < 0.03 else float(sk.nose[0])   # the tip it found can sit a little to one side
+                kd2 = KDTree(len(like))
+                for i, t in enumerate(like):
+                    kd2.insert(sk.mid[t], i)
+                kd2.balance()
+                both = np.zeros(n, bool)
+                both[[t for t in like if kd2.find((2 * mid - sk.mid[t][0], sk.mid[t][1], sk.mid[t][2]))[2] < 0.008]] = True
+                if sk.area[both].sum() < 0.75 * sk.area[like].sum():   # colour can't tell: a clean round tip, not ragged patches
+                    both = (np.linalg.norm(sk.mid - np.array([mid, sk.nose[1], sk.nose[2]]), axis=1) < 0.018) & (head > 0.5)
+                off(both, "the nose")
     # palms, pads and soles; claws at the ends of fingers and toes go by their colour
     for s in "LR":
         q = palm(a, at, s)
@@ -538,12 +572,18 @@ def bare(sk, part, furry, ids, kinds, eye_mid, log, picked):
             if ref.sum() > 10:
                 c = np.median(T[ref], 0)
                 away = np.linalg.norm(T - c, axis=1)
-                off(sel & (up < 0.35) & (away > 0.12), name)
+                # the colour of the pads themselves, and only from underneath: markings on the sides keep their fur
+                under = sel & furry & (up < -0.6)
+                pad = np.median(T[under], 0) if under.sum() > 10 else None
+                if pad is not None and np.linalg.norm(pad - c) > 0.12:
+                    off(sel & (up < -0.1) & (away > 0.12) & (np.linalg.norm(T - pad, axis=1) < 0.7 * away), name)
                 # nails: small spots of another colour right at the ends
                 end = sk.mid @ unit(at[s + "_Hand"] - at[s + "_Forearm"]) if sel is not None and name.startswith("palms") else -sk.mid[:, 1]
                 if fine.any():
                     e = end[sel & furry]
-                    off(sel & (away > 0.16) & (end > np.percentile(e, 80)), "claws")
+                    tips = sel & furry & (end > np.percentile(e, 97))
+                    if tips.any():
+                        off(sel & (away > 0.16) & (end > np.percentile(e, 80)) & (np.linalg.norm(T - np.median(T[tips], 0), axis=1) < 0.7 * away), "claws")
     # thin skin of wings, unless picked by hand
     wing = a.wing[a.T].all(1)
     kinds4 = [i for i, j in enumerate(a.joints) if j["kind"] == 4]

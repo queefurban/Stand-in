@@ -36,6 +36,7 @@ import gameplay_presets  # noqa: E402
 import mod  # noqa: E402
 import rig  # noqa: E402
 import rig_mapping  # noqa: E402
+import shapes  # noqa: E402
 import runner  # noqa: E402
 import selfupdate  # noqa: E402
 import updates  # noqa: E402
@@ -49,7 +50,7 @@ TYPES = {".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=u
 PREVIEW_FORMAT = 5  # only the derived source GLB, never the conversion or an installed model
 BUILD_PICTURES = ("sheet.png", "sheet_n.png", "sheet_e.png", "model_s.tex", "portrait.png", "model_coatpreview.bin")
 SERVED = re.compile(r"^(preview\.glb|thumb\.png|textures/[0-9]+_(color|normal|glow)_[0-9a-f]+\.(png|jpg)|build/(jason|lucia)/(model\.glb|model_s\.tex|model_coatpreview\.bin|sheet\.png|sheet_n\.png|sheet_e\.png|portrait\.png|log\.txt))$")
-ENGINE = 6  # goes up when the converter makes something new; finished avatars of an older one are marked as out of date
+ENGINE = 7  # goes up when the converter makes something new; finished avatars of an older one are marked as out of date
 # Every setting of an avatar: its start value, then True/False, a list of words, or (least, most); "auto" next to numbers means "work it out".
 OPTIONS = dict(
     detail_level=("full", ("full", "balanced", "light")), sheet=("4K", ("4K", "8K")), packed=(True, bool), hide_covered=(True, bool),
@@ -61,7 +62,7 @@ OPTIONS = dict(
     face=(True, bool), face_strength=(1.0, (0, 2)), jaw=(True, bool), eyes=(True, bool),
     glow=(True, bool), normal_strength=(1.0, (0, 2)), smooth_skin=(True, bool), portrait_zoom=(1.0, (0.5, 2.5)), portrait_turn=(20, (-90, 90)), portrait_height=(0, (-25, 25)))
 SHINE, KINDS = ("matte", "normal", "satin", "shiny", "wet"), ("tail", "ears", "hair", "whiskers", "wings", "still")
-DEFAULTS = dict(target="lucia", hidden=[], cut={}, detail={}, shine={}, glows={}, chains={}, fur=fur_choice.DEFAULT, options={k: v[0] for k, v in OPTIONS.items()})
+DEFAULTS = dict(target="lucia", hidden=[], cut={}, detail={}, shine={}, glows={}, chains={}, shapes={}, fur=fur_choice.DEFAULT, options={k: v[0] for k, v in OPTIONS.items()})
 with open(os.path.join(HERE, "VERSION"), encoding="utf8") as _f:
     VERSION = _f.read().strip()
 INSTANCE = instance_guard.build(HERE, VERSION)
@@ -177,6 +178,12 @@ class Library:
             self.open = (key, Vrm(source))
         return self.open[1]
 
+    def vrm_soon(self, aid):
+        """The open avatar without reading the whole file again, as long as its size and time are the same."""
+        st = os.stat(os.path.join(self.dir(aid), "source.vrm"))
+        k = self.open[0]
+        return self.open[1] if k and k[0] == aid and k[3:5] == (st.st_size, st.st_mtime_ns) else self.vrm(aid)
+
     def preview(self, aid):
         """Open the current derived preview; refresh older copies on demand, never settings, builds or installs."""
         with lock:
@@ -215,6 +222,8 @@ class Library:
         tex = {m: {k: os.path.join(d, "textures", f) for k, f in slots.items()} for m, slots in a.get("textures", {}).items() if slots}
         j = dict(vrm=os.path.join(d, "source.vrm"), target=target, skeleton=os.path.join(HERE, "engine", "skeletons", target + ".json"), name=a["name"],
                  options=s["options"], hidden=sorted(s["hidden"]), cut=s["cut"], detail=s["detail"], shine=s["shine"], glows=s["glows"], chains=s["chains"], textures=tex)
+        if s["shapes"]:
+            j["shapes"] = s["shapes"]
         if s["fur"]["amount"] > 0:
             j["fur"] = dict(s["fur"], coat=True)
         if a.get("swing_from"):
@@ -349,6 +358,8 @@ class Library:
                         c["soft"] = min(4.0, max(0.25, float(v["soft"])))
                     if c:
                         s["chains"][k] = c
+        if isinstance(new.get("shapes"), dict):
+            s["shapes"] = shapes.choice(new["shapes"])
         if "fur" in new:
             try:
                 s["fur"] = fur_choice.validated(fur_choice.from_old(new["fur"]), a["info"])
@@ -863,6 +874,13 @@ class Handler(BaseHTTPRequestHandler):
             if m:
                 with lock:
                     return self.reply(200,rig_mapping.report(lib.vrm(m.group(1))))
+            m = re.fullmatch(r"/api/avatar/([a-z0-9_]+)/shapes", path)
+            if m:
+                with lock:
+                    v = lib.vrm_soon(m.group(1))
+                    if "name" in q:
+                        return self.reply(200, shapes.delta(v, q["name"][0]), "application/octet-stream")
+                    return self.reply(200, shapes.listing(v))
             if path == "/api/game-expressions":
                 return self.reply(200, expression_settings.snapshot(installer(), avatar_mod().installed()))
             m = re.fullmatch(r"/api/avatar/([a-z0-9_]+)/recovery",path)

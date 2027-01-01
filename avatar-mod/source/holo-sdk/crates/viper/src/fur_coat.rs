@@ -462,17 +462,18 @@ pub const HANG:usize=96;
 #[derive(Clone,Default,Debug,PartialEq)]
 pub struct Reply{pub list:Vec<u16>,pub carried:u64}
 /// The body parts the coat knows, in its order.
-pub const ROLES:[&str;23]=["Hips","L_Thigh","R_Thigh","L_Calf","R_Calf","L_Foot","R_Foot","Spine2","Spine5","L_Clavicle","R_Clavicle","L_UpperArm","R_UpperArm","L_Forearm","R_Forearm","L_Hand","R_Hand","Head","L_ForearmRollA","L_ForearmRollB","R_ForearmRollA","R_ForearmRollB","Neck0"];
+pub const ROLES:[&str;24]=["Hips","L_Thigh","R_Thigh","L_Calf","R_Calf","L_Foot","R_Foot","Spine3","Spine5","L_Clavicle","R_Clavicle","L_UpperArm","R_UpperArm","L_Forearm","R_Forearm","L_Hand","R_Hand","Head","L_ForearmRollA","L_ForearmRollB","R_ForearmRollA","R_ForearmRollB","Neck0","Spine2"];
 /// Where the installed avatar hangs one of them: which of its outfit parts, the palette slot there, and the bone
 /// that slot stood for before the install and after it (the game swaps between the two lists).
 #[derive(Clone,Copy,Debug,Eq,PartialEq)]
 pub struct Place{pub role:u8,pub host:u8,pub slot:u16,pub was:u16,pub now:u16}
-/// `joints`: (name, triangles on it, outfit part, slot, bone before, bone after). The chest of most avatars is one joint named
-/// Spine3; the coat has it on the same bone as Spine2, so the bigger of the two speaks for both. The text says what doesn't fit.
+/// `joints`: (name, triangles on it, outfit part, slot, bone before, bone after). The chest is two joints, and each has its own
+/// place in the coat: the game can bend them apart. An avatar without the upper one has the lower one speak for both.
 pub fn places(joints:&[(&str,usize,u8,u16,u16,u16)])->(Vec<Place>,alloc::string::String){
  let mut out=Vec::new();let mut odd=alloc::string::String::new();
+ let upper=joints.iter().any(|j|j.1>0&&j.0.eq_ignore_ascii_case("Spine3"));
  for (k,&r) in ROLES.iter().enumerate(){
-  let same=|n:&str|n.eq_ignore_ascii_case(r)||(r=="Spine2"&&n.eq_ignore_ascii_case("Spine3"));
+  let same=|n:&str|n.eq_ignore_ascii_case(r)||(r=="Spine3"&&!upper&&n.eq_ignore_ascii_case("Spine2"));
   let Some(b)=joints.iter().filter(|j|same(j.0)&&j.1>0).max_by_key(|j|j.1) else{continue};
   for j in joints.iter().filter(|j|same(j.0)&&j.1>0&&j.5!=b.5){odd.push_str(&format!(" {} ({} triangles) on bone {} but {} ({}) on {}",j.0,j.1,j.5,b.0,b.1,b.5));}
   out.push(Place{role:k as u8,host:b.2,slot:b.3,was:b.4,now:b.5});
@@ -605,9 +606,10 @@ mod tests{
   let j=[("Hips",900,0,26,82,1),("Spine2",300,1,23,497,497),("Spine3",800,1,64,510,498),("Neck0",50,1,25,318,318),("Head",0,1,9,221,307),("tail",70,1,3,4,4)];
   let (p,odd)=places(&j);let at=|n:&str|ROLES.iter().position(|r|*r==n).unwrap();
   let has=|n:&str|p.iter().find(|x|x.role as usize==at(n)).copied();
-  assert_eq!(p.len(),3);assert!(has("Head").is_none()&&has("Spine5").is_none());assert_eq!(has("Spine2").unwrap().slot,64);assert!(odd.contains("Spine2 (300"));
-  let run=|hips:u16,neck:u16|skin_roles(&p,|h|Some(h*100),|s|Some(s as u16),move|c|Some(match c{26=>hips,164=>498,125=>neck,_=>9}));
-  let r=run(82,318).unwrap();assert_eq!((r[at("Hips")],r[at("Spine2")],r[at("Neck0")],r[at("Head")]),(82,498,318,u16::MAX));
+  assert_eq!(p.len(),4);assert!(has("Head").is_none()&&has("Spine5").is_none());assert_eq!((has("Spine3").unwrap().slot,has("Spine2").unwrap().slot),(64,23));assert!(odd.is_empty());
+  let (one,_)=places(&j[..2]);assert_eq!(one.iter().map(|x|(x.role as usize,x.slot)).collect::<Vec<_>>(),[(at("Hips"),26),(at("Spine3"),23),(at("Spine2"),23)]);
+  let run=|hips:u16,neck:u16|skin_roles(&p,|h|Some(h*100),|s|Some(s as u16),move|c|Some(match c{26=>hips,123=>497,164=>498,125=>neck,_=>9}));
+  let r=run(82,318).unwrap();assert_eq!((r[at("Hips")],r[at("Spine3")],r[at("Spine2")],r[at("Neck0")],r[at("Head")]),(82,498,497,318,u16::MAX));
   assert_eq!(run(1,318).unwrap()[at("Hips")],1);assert_eq!(run(7,318).unwrap()[at("Hips")],u16::MAX);
   assert_eq!(skin_roles(&p,|_|Some(0),|_|Some(0),|_|Some(7)),None);assert_eq!(skin_roles(&[],|_|Some(0),|_|Some(0),|_|Some(7)),None);
  }

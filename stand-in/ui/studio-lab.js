@@ -5,7 +5,7 @@
   const copy=v=>structuredClone(v);
   const same=(x,y)=>x===y||JSON.stringify(sorted(x))===JSON.stringify(sorted(y));
   function sorted(v){return Array.isArray(v)?v.map(sorted):v&&typeof v==='object'?Object.fromEntries(Object.keys(v).sort().map(k=>[k,sorted(v[k])])):v;}
-  function mount({get,call,ask,toast,neutral,info,bindRangeHistory,rangeMeta,record,recordGameplay,onRigSaved}){
+  function mount({get,call,ask,toast,neutral,info,bindRangeHistory,rangeMeta,record,recordGameplay,onRigSaved,showGameplay}){
     const el=id=>document.getElementById(id);
     if(!el('motionLab')||!el('gameplayLab'))return null;
     const gpPanel=el('gameplayLab'),rigPanel=el('rigLab'),weather=el('environmentLab'),motion=el('motionLab');
@@ -154,7 +154,7 @@
           if(!Object.hasOwn(gpDraft,k))label.append(mk('small','Inherited','gp-inherit-tag'));
           bindRangeHistory(i,'gp:'+gp.target+':'+k);
           i.oninput=()=>{if(i.disabled||gpBusy)return;const x=clamp(i.value,c.min,c.max,c.default);o.value=percent(x);i.setAttribute('aria-valuetext',percent(x));i.style.setProperty('--gp-fill',(100*(x-c.min)/(c.max-c.min))+'%');label.querySelector('.gp-inherit-tag')?.remove();
-            draftChange({...gpDraft,[k]:x},rangeMeta('gp:'+gp.target+':'+k,labels[k]||c.label),false);
+            draftChange({...gpDraft,[k]:x},rangeMeta('gp:'+gp.target+':'+k,labels[k]||c.label),false);showGameplay?.(k,x);
             pill.textContent=Object.entries(gpDraft).some(([key,val])=>keys.includes(key)&&Number(val)>0)||keys.some(key=>effectiveKey(key)>0)?'On':'Off';
           };
           row.append(label,i,o);card.append(row);

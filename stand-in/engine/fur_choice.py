@@ -56,9 +56,10 @@ def judge(name):
     return next((k for k in hit if k in NO), None) or next(iter(hit), None)
 
 
-def guess(parts, area=None):
+def guess(parts, area=None, tails=()):
     """{part: (furry, what it is)}. parts: dicts with id, name, material_name, skinned, tris. area: how much of an avatar's
-    surface each covers, times how many body bones it follows; the biggest unnamed one can still be the body."""
+    surface each covers, times how many body bones it follows; the biggest unnamed one can still be the body. tails: parts that hang on
+    the bones of a tail (on_tail): without a name that says otherwise they are the tail."""
     out = {}
     for p in parts:
         m, n = judge(p.get("material_name")), judge(p.get("name"))
@@ -66,14 +67,16 @@ def guess(parts, area=None):
             k = "loose"
         elif n in NO and n not in ("wings", "claws"):  # "Undies" with the body's material; "Hand Claws" with the body's material is the hand
             k = n
+        elif m == "hair" and any(WORD.get(w) == "tufts" for w in words(p.get("name"))):  # "Side_NeckFluff" in the hair's material
+            k = "tufts"
         elif m:
             k = m
         else:
-            k = n if n in NO or n == "tufts" else None
+            k = n if n in NO or n == "tufts" else "fur" if p["id"] in tails else None
         out[p["id"]] = k
     furry = [i for i, k in out.items() if k in YES]
     weight = lambda p: (area or {}).get(p["id"], p["tris"])
-    if not any(out[p["id"]] == "fur" for p in parts):
+    if not any(out[p["id"]] == "fur" and p["id"] not in tails for p in parts):
         open_ = [p for p in parts if out[p["id"]] is None and p.get("skinned", True)]
         if open_:
             best = max(open_, key=weight)
@@ -115,11 +118,11 @@ def validated(raw, info=None):
     return v
 
 
-def chosen(fur, parts, area=None):
+def chosen(fur, parts, area=None, tails=()):
     """{part: how thick, 1 = normal}, only parts that get fur. In "pick" mode only what was picked, whatever it is."""
     if fur["mode"] == "pick":
         return {p["id"]: fur["parts"][p["id"]] for p in parts if fur["parts"].get(p["id"], 0) > 0}
-    g = guess(parts, area)
+    g = guess(parts, area, tails)
     return {i: fur["parts"].get(i, 1.0) for i, (on, _) in g.items() if fur["parts"].get(i, 1.0 if on else 0.0) > 0}
 
 
@@ -135,8 +138,20 @@ def summary(v, height):
     """For the window: {part: [furry, what it is, its surface in cm2 on a character of game size]}."""
     m = measure(v)
     size = (1.75 / height) ** 2 * 1e4 if height > 0.01 else 1e4
-    g = guess(v.parts, {i: a * n for i, (a, n) in m.items()})
+    g = guess(v.parts, {i: a * n for i, (a, n) in m.items()}, on_tail(v))
     return {i: [on, k, int(m[i][0] * size)] for i, (on, k) in g.items()}
+
+
+def on_tail(v):
+    """The parts that follow the bones of a tail with more than 7 tenths of their weight."""
+    parent = {c: i for i, n in enumerate(v.js["nodes"]) for c in n.get("children", [])}
+    tail = np.zeros(len(v.js["nodes"]), bool)
+    for i in range(len(tail)):
+        j, seen = i, 0
+        while j is not None and seen < len(tail) and not tail[i]:
+            tail[i] = any(t in ("tail", "tails", "shippo", "sippo") for t in tokens(v.names[j]))
+            j, seen = parent.get(j), seen + 1
+    return {i for i, w in v.part_weight.items() if w[tail].sum() > 0.7 * max(w.sum(), 1e-9)}
 
 
 def spread(v):

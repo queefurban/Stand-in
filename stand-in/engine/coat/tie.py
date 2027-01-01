@@ -24,6 +24,10 @@ def main():
     print("skin joints", len(names), "| swinging joints under the fur", len(need), "of", S.shape[1], "| finger share of the hairs max %.2f, hairs over 5 %%: %d" % (F.sum(1).max(), (F.sum(1) > .05).sum()))
     print("  kinds", {k: sum(joints[j]["kind"] == k for j in need) for k in sorted({joints[j]["kind"] for j in need})}, "keys", sorted(joints[0]))
     ids = [SKIN[n] for n in names]; fing = [k for k in range(F.shape[1]) if F[:, k].max() > .004]; pool = FREE + [b for b in person.leaves(who) if b not in FREE and b not in ids]
+    # A tip bone copies an uneven size of its body bone (the game makes Lucia's thighs 27 % wider) only if their axes line up. Otherwise the tips
+    # of a big patch land centimetres off and sink into the skin: bare fronts of the thighs. So those bones are kept for the tips.
+    line = {int(k): v for k, v in json.loads((H / "aligned.json").read_text())[who].items()}; kept = [b for k in ("L_Thigh", "R_Thigh", "L_Calf", "R_Calf", "Hips", "Neck0", "L_UpperArm", "R_UpperArm", "Spine3") if k in names for b in line.get(SKIN[k], [])[:3] if b not in ids]
+    pool = [b for b in pool if b not in kept] + [b for b in dict.fromkeys(kept) if b in pool]
     ch = [c for c in z["channels"].tolist() if c] if "channels" in z else []; move = 14 + (0 if not ch else 9 + (12 if len(ch) > 1 else 0))
     room = min(LIST - len(set(ids)) - move, PARTS) - len(fing); folded = 0
     while len(need) > room:   # too many: the one that matters least goes with the joint it hangs on
@@ -41,7 +45,10 @@ def main():
     mine = [b for b in pool if b not in used][:len(rows)]; assert len(mine) == len(rows); own = len(used); full, used = np.concatenate([full, add], 1), used + mine
     sway, soft = (float(z[k]) if k in z else 1.0 for k in ("sway", "soft")); C3 = z["C"].astype(float).reshape(-1, 3, 3); take, moving, anchor = tips.choose(full[:, :own], used[:own], C3, z["n"].astype(float), min(28, LIST - len(used)))
     for e in moving: e.update(fwd=e["fwd"] * min(1, sway), back=e["back"] * sway, side=e["side"] * sway, hz=3 / soft)
-    mine_t = [b for b in pool if b not in used][:len(moving)]; assert len(mine_t) == len(moving); take *= full[np.arange(len(full)), anchor][:, None]
+    left_t = [b for b in pool if b not in used]; mine_t = [None] * len(moving)
+    for m_ in sorted(range(len(moving)), key=lambda m_: ("Thigh" not in next((k for k in names if SKIN[k] == moving[m_]["on"]), ""), -moving[m_]["hairs"])):   # the best for the thighs, then for the biggest patches
+        good = [b for b in line.get(moving[m_]["on"], []) if b in left_t]; mine_t[m_] = good[0] if good else None; left_t = [b for b in left_t if b != mine_t[m_]]
+    mine_t = [left_t.pop(0) if b is None else b for b in mine_t]; assert len(set(mine_t)) == len(mine_t) and len(mine_t) == len(moving); take *= full[np.arange(len(full)), anchor][:, None]
     full = np.concatenate([full, np.zeros((len(full), len(moving)))], 1); used = used + mine_t; end = full.astype(np.float32)   # of the tips
     end[:, len(used) - len(moving):] = take; end[np.arange(len(end)), anchor] -= take.sum(1); end = end.clip(0)
     weights = lambda i: np.where((i % 3 == 2)[:, None], end[i // 3], full[i // 3])

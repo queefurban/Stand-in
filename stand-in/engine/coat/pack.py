@@ -22,7 +22,7 @@ def main():
     (out / "additem.txt").write_text(add, newline=""); (out / "manifest.txt").write_text(mtext, newline="")
     for f in ("picture.ttpf", "picture.txt"): shutil.copyfile(pic / f, out / f)
     assert own(out, key)
-    B = json.loads((root / "bones.json").read_text()); role = {n: k for k, n in enumerate(T["roles"])}; role["Spine3"] = role["Spine2"]; springs = z["spring"].shape[1]; nm = z["names"].tolist()
+    B = json.loads((root / "bones.json").read_text()); role = {n: k for k, n in enumerate(T["roles"])}; springs = z["spring"].shape[1]; nm = z["names"].tolist()
     F = z["finger"].astype(float); x = z["root"][:, 0].astype(float); hand = {s: np.average(x, weights=z["body"][:, nm.index(s + "_Hand")] + 1e-12) for s in "LR"}; assert hand["L"] * hand["R"] < 0
     lines = ["standin-coat 1", "# Stand-In fur coat: fingerprints and moving parts. Written by the converter.", "picture " + key]
     for f in ("additem.txt", "manifest.txt", "picture.ttpf", "picture.txt"): b = (out / f).read_bytes(); lines.append("file %s %d %s -1" % (f, len(b), hashlib.sha256(b).hexdigest()))

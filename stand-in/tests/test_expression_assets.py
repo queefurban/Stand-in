@@ -136,7 +136,7 @@ class ExpressionAssets(unittest.TestCase):
                 (d/"avatar.json").write_text(json.dumps(record),encoding="utf8")
                 a=lib.get("a"); a["info"]["found"]={"face":[]}
                 def changed(): return lib.job(a,"jason")[1] != lib.job(a,"jason",legacy_face=True)[1]
-                self.assertEqual(app.ENGINE,6);self.assertGreaterEqual(app.PREVIEW_FORMAT,3)
+                self.assertEqual(app.ENGINE,7);self.assertGreaterEqual(app.PREVIEW_FORMAT,3)
                 self.assertFalse(changed())
                 a["info"]["found"]["face"]=["VisOpen","VisSpread"]
                 self.assertFalse(changed())

@@ -14,11 +14,12 @@ before(async()=>{
   ({ExpressionPreview}=await import(ep));
   const mo=uri(read('preview-motion.js').replace("from 'three'","from "+JSON.stringify(tu)));
   const fu=uri(read('preview-fur.js').replace("from 'three'","from "+JSON.stringify(tu)).replace("from '/ui/fur-sway.js'","from "+JSON.stringify(uri(read('fur-sway.js')))));
+  const three=f=>uri(read(f).replace("from 'three'","from "+JSON.stringify(tu)));
   const stage=read('stage.js').replace("from 'three'","from "+JSON.stringify(tu))
     .replace("from '/ui/preview-fur.js'","from "+JSON.stringify(fu))
     .replace("from '/ui/preview-motion.js'","from "+JSON.stringify(mo))
     .replace("from '/ui/preview-material.js'","from "+JSON.stringify(mu))
-    .replace("from '/ui/preview-expression.js'","from "+JSON.stringify(ep))
+    .replace("from '/ui/preview-expression.js'","from "+JSON.stringify(ep)).replace("from '/ui/preview-shape.js'","from "+JSON.stringify(three('preview-shape.js'))).replace("from '/ui/preview-body.js'","from "+JSON.stringify(three('preview-body.js')))
     .replace(/^import \{ (?:OrbitControls|GLTFLoader) \}.*$/gm,'');
   ({Stage}=await import(uri(stage)));
 });
@@ -75,7 +76,7 @@ test('converter X tilt uses mapped outer roots, not name guesses, and reset rest
   const c=['6','7'].map(id=>({id,kind:0,how:'file'}));
   const axis=new T.Vector3(1,0,0), expected=new T.Quaternion().setFromAxisAngle(axis,Math.PI/4).multiply(world);
   for(let i=0;i<3;i++){
-    assert.deepEqual(s.poseDraft(c,{}, {tail_angle:45}),{tail:true,ears:false});
+    {const can=s.poseDraft(c,{}, {tail_angle:45});assert.equal(can.tail,true);assert.equal(can.ears,false);}
     assert.ok(root.getWorldQuaternion(new T.Quaternion()).angleTo(expected)<1e-6);
     assert.equal(kid.quaternion.w,1);
   }

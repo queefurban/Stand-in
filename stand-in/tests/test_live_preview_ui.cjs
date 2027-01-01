@@ -32,7 +32,7 @@ test('source authored comparison does not save or mutate draft; slider cancels c
 });
 test('editing the converted view switches once for live settings, never mutates baked mesh or installs',()=>{
   const {js,ops,calls}=fixture();
-  js("let reloaded=0; load=(keep)=>{if(keep) reloaded++}; show='build'; previewOption('smooth_skin',false); previewOption('wing_size',1.2);");
+  js("let reloaded=0; load=(keep)=>{if(keep) reloaded++}; show='build'; previewOption('smooth_skin',false); previewOption('detail_level','light');");
   assert.equal(js('show'),'build'); assert.equal(js('reloaded'),0);
   js("previewOption('glow',false)"); assert.equal(js('show'),'source'); assert.equal(js('reloaded'),1);
   assert.deepEqual(ops,[]); assert.deepEqual(calls,[]);
@@ -41,8 +41,11 @@ test('displayed pose capability follows actual rig and excludes borrowed chains'
   const {js}=fixture();
   js("A.info.chains=[{id:'3'}]; applyDraftPose()"); assert.equal(js("scopeOf('ear_angle')"),'live');
   js("A.swing_from='other.vrm'; applyDraftPose()"); assert.equal(js("scopeOf('ear_angle')"),'convert');
-  for(const [k,mode] of [['glow','live'],['normal_strength','live'],['detail_level','convert'],['wing_back','convert'],['portrait_turn','portrait'],['packed','file'],['tail_soft','game'],['face_strength','game']])
+  for(const [k,mode] of [['glow','live'],['normal_strength','live'],['detail_level','convert'],['wing_back','convert'],['portrait_turn','portrait'],['packed','file'],['tail_soft','game'],['face_strength','face']])
     assert.equal(js(`scopeOf('${k}')`),mode);
+  js("A.swing_from=null; stage.poseDraft=()=>({tail:true,ears:true,wings:true,shoulders:true,palm:true,thumb:false}); applyDraftPose()");
+  for(const [k,mode] of [['wing_back','about'],['wing_size','about'],['shoulders','about'],['thumb','convert'],['tail_soft','swing'],['tail_angle','live']])
+    assert.equal(js(`scopeOf('${k}')`),mode,k);
 });
 test('portrait drags coalesce on animation frame; closed inspector renders nothing',()=>{
   const {js,frames,ops,get,calls}=fixture();

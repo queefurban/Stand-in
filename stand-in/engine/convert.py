@@ -35,6 +35,7 @@ from normal_groups import mark_authored_creases  # noqa: E402
 import portrait  # noqa: E402
 import pose  # noqa: E402
 import rig  # noqa: E402
+import shapes  # noqa: E402
 import sheets  # noqa: E402
 import small  # noqa: E402
 import springs  # noqa: E402
@@ -1236,6 +1237,9 @@ def convert(job):
     L = {k: Vector(p) for k, p in sk["bones"].items()}
     # A queued job owns a frozen mapping; a sidecar saved after queueing cannot change these bytes.
     v = Vrm(job["vrm"], rig_profile=job.get("rig_mapping"))
+    v.shape_choice = shapes.choice(job.get("shapes"))
+    if v.shape_choice:
+        log(f"body sliders: {len(v.shape_choice)} set by hand")
     if v._rig_profile:
         log(f"rig mapping: {len(v._rig_profile['bones'])} explicit humanoid bones, {len(v._rig_profile['poses'])} expression roles; source hash verified")
     log(f"{os.path.basename(job['vrm'])}: VRM {v.version}, for {target}, detail: {level}")
@@ -1436,8 +1440,8 @@ def add_fur(v, a, at, fur, fur_from, by_id, mats, eye_mid, out, glb, log, streng
     """The hairs, and the model written again with them."""
     step(82, "Growing the fur")
     parts = [by_id[i] for i in fur_from["ids"]]
-    kinds = {i: k for i, (_, k) in fur_choice.guess(v.parts, fur_choice.spread(v)).items()}
-    chosen = fur_choice.chosen(fur, v.parts, fur_choice.spread(v))
+    kinds = {i: k for i, (_, k) in fur_choice.guess(v.parts, fur_choice.spread(v), fur_choice.on_tail(v)).items()}
+    chosen = fur_choice.chosen(fur, v.parts, fur_choice.spread(v), fur_choice.on_tail(v))
     chosen = {p["id"]: chosen[p["id"]] for p in parts if p["id"] in chosen}
     to = os.path.join(out, "model_fur.bin")
     if os.path.exists(to):

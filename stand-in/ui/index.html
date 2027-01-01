@@ -77,6 +77,7 @@
         <button data-tool="night" aria-pressed="false">Night</button>
         <button data-tool="fur" aria-pressed="true" title="Show or hide the fur in this view only. Changes nothing on the avatar" hidden>Fur</button>
         <button data-tool="walk" aria-pressed="false" title="Simple movement of the last conversion; use Motion test for the original rig">Sample walk</button>
+        <button id="compareAll" title="Hold to see the avatar as it came, without any of your changes. Let go to see yours again">Before</button>
         <button id="resetStudioView" title="Reset the camera without changing the avatar">Reset view</button>
       </div>
       <p id="hint"></p>
@@ -228,6 +229,9 @@
       </section>
       <section class="inspector-pane" id="pane-materials" role="tabpanel" aria-labelledby="tab-materials" tabindex="0" hidden>
       <div class="guided-look-heading"><h2>Appearance</h2><p class="small">Adjust the authored look, then convert.</p></div><div id="surfaceControls" class="opts"></div><div id="qualityControls" class="opts"></div>
+      <details id="shapeEditor" class="guided-advanced" hidden><summary>Body sliders <small id="shapeState"></small></summary>
+        <div id="shapeControls"></div>
+      </details>
       <details id="furEditor" class="guided-advanced"><summary>Fur <small id="furState">Off</small></summary>
         <div id="furControls"></div>
       </details>

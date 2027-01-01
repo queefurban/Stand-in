@@ -16,6 +16,7 @@ import numpy as np
 from expression_poses import MOUTH, discover, above_neutral
 from normal_groups import source_has_creases
 import rig_mapping
+import shapes
 
 DTYPES = {5120: np.int8, 5121: np.uint8, 5122: np.int16, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
 WIDTH = {"SCALAR": 1, "VEC2": 2, "VEC3": 3, "VEC4": 4, "MAT2": 4, "MAT3": 9, "MAT4": 16}
@@ -24,7 +25,7 @@ REQUIRED = ["hips", "spine", "head"] + [s + b for s in ("left", "right") for b i
 KIND_NAMES = {0: "tail", 1: "ears", 2: "hair and cloth", 3: "whiskers", 4: "wings", 5: "jaw", 6: "eyes"}
 
 
-INFO_FORMAT = 11  # goes up when summary() says more; the window then reads stored files again
+INFO_FORMAT = 12  # goes up when summary() says more; the window then reads stored files again
 KIND_IDS = {"tail": 0, "ears": 1, "hair": 2, "whiskers": 3, "wings": 4}
 
 # The face movements the mod knows. For each: names of shapes that do it, as they come in face-tracking sets (ARKit, Unified
@@ -866,7 +867,7 @@ class Vrm:
             if not any(self.total[i] > 0 for i in js):
                 continue
             ends = [self.pos(i) for i in js] + [self.pos(j["tail"]) for j in c["joints"][-1:] if j["tail"] is not None]
-            out.append(dict(id=str(js[0]), name=self.names[js[0]] or c["label"] or f"Bone {js[0]}", kind=c["kind"], joints=len(js), joint_nodes=js, joint_tails=[j["tail"] for j in c["joints"]], how=c.get("how", "file"),
+            out.append(dict(id=str(js[0]), name=self.names[js[0]] or c["label"] or f"Bone {js[0]}", kind=c["kind"], joints=len(js), joint_nodes=js, joint_tails=[j["tail"] for j in c["joints"]], feel=[[round(float(j.get(k) or 0), 4) for k in ("stiff", "drag", "gpow", "limit")] for j in c["joints"]], how=c.get("how", "file"),
                             size=round(float(sum(np.linalg.norm(b - a) for a, b in zip(ends, ends[1:]))), 3), bones=[i for i in self.subtree(js[0]) if self.own[i] > 0]))
         for i, far in self.loose():
             out.append(dict(id=str(i), name=self.names[i] or f"Bone {i}", kind=None, joints=0, joint_nodes=[], joint_tails=[], how="none", size=round(far, 3), bones=[x for x in self.subtree(i) if self.own[x] > 0]))
@@ -1058,7 +1059,17 @@ class Vrm:
                 out += [(mv + s, sides[s], "") for s in "LR"]
         return out
 
+    shape_choice = {}  # {name: 0..1}, the person's own body sliders; only a conversion sets them
+
     def default_shapes(self):
+        """{mesh: {target: weight}} the avatar stands there with: as saved, then as the person set its body sliders."""
+        out = self.saved_shapes()
+        for name, w in self.shape_choice.items():
+            for mi, t in shapes.places(self, name):
+                out.setdefault(mi, {})[t] = float(w)
+        return {mi: d for mi, e in out.items() if (d := {t: w for t, w in e.items() if abs(w) > 1e-4})}
+
+    def saved_shapes(self):
         """{mesh: {target: weight}} the avatar is saved with (body sliders left on)."""
         out = {}
         for mi, users in self.mesh_nodes.items():

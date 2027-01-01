@@ -19,6 +19,7 @@ def grow(o, tex, out, want=MOST, strength=1.0, log=print):
         a.J, a.W, a.S, a.F = keep
 
 
+COMB = [(np.radians(t), np.radians(u)) for t, u in ((35, 0), (-35, 0), (70, 0), (-70, 0), (0, 25), (110, 0), (-110, 0), (70, 25), (-70, 25), (180, 0), (0, 45))]   # turned on the skin, stood up
 RUFF = 0.005   # metres more at the neck
 
 
@@ -66,7 +67,9 @@ def _grow(o, a, tex, out, want, strength, log):
     if not furry.any():
         raise fur_choice.FurError("No part of this avatar is chosen for fur.")
     picked = set(ids) if opt["mode"] == "pick" else set()
-    mask, why = fur.bare(sk, part, furry, ids, kinds, eye, log, picked)
+    rim = []; mask, why = fur.bare(sk, part, furry, ids, kinds, eye, log, picked, rim)
+    rim = np.where(mask > 0, rim[0], np.nan); partly = rim > 0; free_of = np.where(partly, rim, 1.0)
+    log("partly covered by straps, cuffs and the like: %.0f cm2, %.0f of it free and furry" % (sk.area[partly].sum() * 1e4, (sk.area * rim)[partly].sum() * 1e4))
     wetmap = wet_map(a, sk, part, furry & (mask > 0), ids, kinds)
     lay = fur.flow(sk)
     L, G = fur.lengths(sk, {k: opt[k] for k in fur_choice.RANGES})
@@ -90,9 +93,10 @@ def _grow(o, a, tex, out, want, strength, log):
             n = sk.fn[i]; s = unit(np.cross(n, [0.3, 0.5, 0.8])); t = np.cross(n, s); q = Vector(sk.mid[i] + n * 0.001)
             hid[i] = all(cloth.ray_cast(q, Vector(unit(n * 0.7 + s * x + t * y)), 0.30)[0] is not None for x, y in [(0, 0)] + ring)
         log("hidden under loose clothes: %.0f of %.0f cm2" % (w[hid].sum() * 1e4, w.sum() * 1e4)); w[hid] = 0
-    want = min(want, int(18e4 * w.sum()))   # never denser than needed: it would only cost frame rate
-    big = float(np.clip(np.sqrt(THICK * w.sum() * min(1, opt.get("amount", 100) / 100) / want), 1, 1.6)); L = L * big
-    log("furry skin %.3f m2, %.1f hairs per cm2, hairs %.2f times as big" % (w.sum(), want / w.sum() / 1e4, big))
+    skin = float((w * free_of).sum())
+    want = min(want, int(18e4 * skin))   # never denser than needed: it would only cost frame rate
+    big = float(np.clip(np.sqrt(THICK * skin * min(1, opt.get("amount", 100) / 100) / want), 1, 1.6)); L = L * big
+    log("furry skin %.3f m2, %.1f hairs per cm2, hairs %.2f times as big" % (skin, want / skin / 1e4, big))
     # the face is looked at from up close and has the shortest fur: more hairs there, most around the eyes, and those at the
     # rim shorter, so none hangs into the eye. Only where they go: the size of the hairs comes from the whole coat above.
     close = 1 - fur.st((sk.eye_far - 0.02) / 0.06)
@@ -102,7 +106,7 @@ def _grow(o, a, tex, out, want, strength, log):
     lift, messy = float(np.clip(LIFT * opt["lift"], 0.07, 1.4)), 0.10 * opt["messy"]
     rng = np.random.default_rng(58)
     got, used, tries = [], [np.zeros(0, np.int64)] * 9, 0
-    drop = dict(blocked=0, same=0)
+    drop = dict(blocked=0, same=0, covered=0, combed=0)
     while sum(len(g["tri"]) for g in got) < want and tries < 8:
         tries += 1
         n = int((want - sum(len(g["tri"]) for g in got)) * 1.12) + 200
@@ -127,9 +131,20 @@ def _grow(o, a, tex, out, want, strength, log):
         wd = np.minimum(WIDE * big * opt["width"], 0.16 * ln)
         root = p - nn * SINK
         free = np.array([sk.ray(q, r, f)[0] for q, r, f in zip((p + nn * 0.0004).tolist(), dirn.tolist(), (ln * 1.05).tolist())])
+        under = np.zeros(n, bool); k = np.flatnonzero(partly[tri])
+        if len(k): under[k] = fur.cavities(sk, tri[k], p[k]) <= fur.SHUT
+        # a hair that would run into a strap, a cuff or a fold is combed past it: turned aside or stood up, as little as helps
+        for i in np.flatnonzero((free < ln * 0.9) & ~under):
+            best, q, need = free[i], (p[i] + nn[i] * 0.0004).tolist(), ln[i] * 1.05
+            for turn, up in COMB:
+                h = d[i] * np.cos(turn) + side[i] * np.sin(turn); l2 = min(lift + up, 1.45); r = h * np.cos(l2) + nn[i] * np.sin(l2)
+                f = sk.ray(q, r.tolist(), need)[0]
+                if f > best * 1.15 or f >= need: best = f; dirn[i] = r; side[i] = np.cross(nn[i], h); free[i] = f
+                if f >= need: break
+            drop["combed"] += best >= need
         ln = np.where(free < ln * 1.05, 0.85 * free, ln)
-        ok = ln > 0.0025
-        drop["blocked"] += int((~ok).sum())
+        ok = (ln > 0.0025) & ~under
+        drop["blocked"] += int(((ln <= 0.0025) & ~under).sum()); drop["covered"] += int(under.sum())
         C = np.stack([root - side * wd[:, None] / 2, root + side * wd[:, None] / 2, root + dirn * ln[:, None]], 1).astype(np.float32)
         # the compiler tells points apart on a 0.1 mm grid: every point needs a cell of its own
         # also at the edges of the cells, where its rounding may fall either way
@@ -164,7 +179,7 @@ def _grow(o, a, tex, out, want, strength, log):
     x["shape"] = np.stack([(d[x["tri"]] * x["bar"][..., None]).sum(1) for d in D], 1).astype(np.float32) if ch else np.zeros((len(x["tri"]), 0, 3), np.float32)
     x["channels"] = np.array(ch or [""]); log("movements of the skin itself:", ch)
     mix = lambda m: (m[x["tri"]] * x["bar"][..., None]).sum(1)
-    x.update(body=mix(a.D).astype(np.float32), spring=mix(a.S).astype(np.float32), finger=mix(a.F).astype(np.float32), names=np.array(a.names), area=w.sum(),
+    x.update(body=mix(a.D).astype(np.float32), spring=mix(a.S).astype(np.float32), finger=mix(a.F).astype(np.float32), names=np.array(a.names), area=skin,
              joints=np.array([repr({k: (v.tolist() if hasattr(v, "tolist") else v) for k, v in j.items()}) for j in a.joints]),
              wetmap=wetmap, shade=float(opt["shade"]), sway=float(opt.get("sway", 1.0)), soft=float(opt.get("soft", 1.0)), P=a.P, T=a.T, UV=a.UV, N=a.N, w=w)
     np.savez_compressed(out, **x)

@@ -65,7 +65,7 @@ let pieces = {}; // part -> [{ seed, triangles }] of the open avatar
 // conversions, game settings, binary source changes, or camera/playback navigation.
 const editHistory = new EditHistory();
 let historyBusy=false,rangeGesture=null,rangeSerial=0;
-const historyFields=['name','target','hidden','cut','detail','shine','glows','chains','options','fur'];
+const historyFields=['name','target','hidden','cut','detail','shine','glows','chains','options','shapes','fur'];
 
 function historyPatch(changed) {
   const p={};
@@ -208,6 +208,7 @@ async function performHistory(direction) {
       if(keys.includes('shine'))for(const m of new Set([...Object.keys(old.shine||{}),...Object.keys(A.settings.shine)]))stage.shine(+m,A.settings.shine[m]||'normal');
       if(keys.includes('glows'))for(const m of new Set([...Object.keys(old.glows||{}),...Object.keys(A.settings.glows)]))stage.glow(+m,A.settings.glows[m]||null);
       for(const k of opts)previewOption(k,A.settings.options[k]);
+      if(keys.includes('shapes'))void shapeView();
       if(keys.includes('chains'))applyDraftPose();
       if(expressionChanged||keys.includes('hidden')||keys.includes('cut'))syncExpressions(true);
     }
@@ -292,7 +293,7 @@ function syncExpressions(apply = false) {
   const chosen=panel.open ? expressionPreset : 'neutral';
   if (chosen==='neutral' || !ready) stopExpressionPlayback();
   if (ready && apply && !lab?.motionActive()) {
-    stage.expressionDraft?.(chosen,expressionValues(),expressionInfo(),A.settings.chains,A.settings.options);
+    stage.expressionDraft?.(chosen,faceLevels(expressionValues()),expressionInfo(),A.settings.chains,A.settings.options);
     stage.setExpressionPlaying?.(expressionPlaying);
   }
   const by = cap?.byPreset?.[chosen] || {};
@@ -371,6 +372,7 @@ const lab = globalThis.StandInLabs?.mount({
   call,ask,toast,
   neutral:()=>{stopExpressionPlayback();expressionPreset='neutral';syncExpressions(true);},
   info:()=>A ? expressionInfo() : null,
+  showGameplay,
   bindRangeHistory,rangeMeta,
   record:(before,after,meta)=>{if(!A||equalEdit(before,after))return;editHistory.record(A.id,{'lab:environment':after},meta,{...historySnapshot(),'lab:environment':before});drawHistoryButtons();},
   recordGameplay:(role,before,after,meta)=>{if(!A||equalEdit(before,after))return;const k='lab:gameplay:'+role;editHistory.record(A.id,{[k]:after},meta,{...historySnapshot(),[k]:before});drawHistoryButtons();},
@@ -485,6 +487,7 @@ async function load(keepView = false) {
 }
 
 async function loadModel(keepView, mine) {
+  peek = null; clearTimeout(moodTimer); moodTimer = 0;
   const id = A.id, t = A.settings.target, b = A.builds[t];
   if (show === 'build' && !b) show = 'source';
   busy('Loading the model');
@@ -501,6 +504,8 @@ async function loadModel(keepView, mine) {
     if (!onAvatar(id) || mine !== loadNumber) return;
     stage.hidden = new Set(A.settings.hidden); stage.cut = cuts(); stage.apply();
     stage.normalStrength(A.settings.options.normal_strength);
+    await shapeView();
+    if (!onAvatar(id) || mine !== loadNumber) return;
     applyDraftPose();
     stage.set('authoredNormals', authoredNormals);
     stage.set('glow', A.settings.options.glow !== false);
@@ -536,13 +541,86 @@ function liveEdit(apply) {
 }
 function applyDraftPose() {
   // A borrowed spring map can have a different node layout. The converter owns that case.
-  poseAvailable = stage.poseDraft?.(A.swing_from ? [] : A.info.chains, A.settings.chains, A.settings.options) || { tail: false, ears: false };
+  const v = V();
+  poseAvailable = stage.poseDraft?.(A.swing_from ? [] : A.info.chains, v.chains, v.options, v.target) || { tail: false, ears: false };
   if (shownAvatar === A.id) syncExpressions(true);
-  for (const k of ['tail_angle','ear_angle']) for (const row of document.querySelectorAll(`[data-k="${k}"]`)) {
+  for (const k of Object.keys(POSE)) for (const row of document.querySelectorAll(`[data-k="${k}"]`)) {
     const mode = scopeOf(k); row.dataset.preview = mode;
     const label = row.querySelector('.preview-scope'); if (label) label.textContent = scopeText[mode];
   }
 }
+// ---------------------------------------------------------------- showing what a slider does
+// `peek` puts other values in front of the settings for as long as a Before button is held. Nothing is saved.
+let peek = null;
+const V = () => (peek ? { ...A.settings, ...peek, options: { ...A.settings.options, ...peek.options } } : A.settings);
+function setPeek(what) {
+  if (!A || (peek === null && !what)) return;
+  if (what && (show !== 'source' || shownAvatar !== A.id)) { if (show === 'build' && !what.all) { show = 'source'; unpick(); void load(true); } return; }
+  const last = peek; peek = what;
+  const v = V(), has = (k) => what?.[k] || last?.[k];
+  void shapeView(); applyDraftPose();
+  stage.normalStrength(v.options.normal_strength); stage.set('glow', v.options.glow !== false);
+  if (has('hidden')) { stage.hidden = new Set(v.hidden); stage.cut = what ? {} : cuts(); stage.apply(); }
+  if (has('shine')) for (const m of new Set([...Object.keys(A.settings.shine), ...Object.keys(v.shine)])) stage.shine(+m, v.shine[m] || 'normal');
+  if (has('glows')) for (const m of new Set([...Object.keys(A.settings.glows), ...Object.keys(v.glows)])) stage.glow(+m, v.glows[m] || null);
+  if (has('fur')) { if (!what?.all && !last?.all) furView(); furSway(); }
+  if (has('all')) stage.fur?.show?.(!what && stage.flags?.fur !== false);
+  $('#compareAll').classList.toggle('on', !!what); $('#stage').classList.toggle('before', !!what);
+  queuePortrait();
+}
+const started = () => ({ all: true, shapes: {}, chains: {}, shine: {}, glows: {}, hidden: [], fur: { ...FUR_DEFAULT }, options: structuredClone(S.defaults) });
+// Held with the mouse, a finger, Space or Enter. Lets go by itself when the window loses the focus.
+function bindHold(b, what) {
+  let held = false;
+  const down = () => { if (!held && A) { held = true; b.setAttribute('aria-pressed', 'true'); setPeek(what()); } }, up = () => { if (held) { held = false; b.setAttribute('aria-pressed', 'false'); setPeek(null); } };
+  b.setAttribute('aria-pressed', 'false');
+  b.onpointerdown = (e) => { if (e.button) return; e.preventDefault(); b.focus(); b.setPointerCapture?.(e.pointerId); down(); };
+  b.onpointerup = b.onpointercancel = b.onlostpointercapture = b.onblur = up;
+  b.onkeydown = (e) => { if (e.key === ' ' || e.key === 'Enter') { e.preventDefault(); down(); } };
+  b.onkeyup = up;
+  b.onclick = (e) => { e.preventDefault(); e.stopPropagation(); };
+  return b;
+}
+function beforeButton(what, name) {
+  const b = make('button', { type: 'button', className: 'plain shape-back', textContent: 'Before', title: 'Hold to see it without this change' });
+  b.setAttribute('aria-label', `Hold to see the avatar without the change to ${name}`);
+  return bindHold(b, what);
+}
+// Parts swing for a few seconds, so softness and weight can be seen. what: a group or the ids of some chains.
+let moodTimer = 0;
+function showSwing(what, lean = false) {
+  if (shownAvatar !== A.id || A.swing_from) return;
+  endMood();
+  stage.swingDraft?.(what, { chains: A.info.chains, overrides: A.settings.chains, opts: A.settings.options }, lean);
+}
+const faceLevels = (l) => ({ ...l, face: l.face * (A.settings.options.face === false ? 0 : V().options.face_strength ?? 1) });
+// An expression for a few seconds. levels: what of it is shown, the rest stays still.
+function showMood(levels, want) {
+  if (shownAvatar !== A.id || !stage.expressionCapabilities) return;
+  const cap = stage.expressionCapabilities(expressionInfo(), A.settings.chains, A.settings.options), k = Object.keys(levels)[0];
+  const now = expressionPreset !== 'neutral' && $('#expressionStudio').open ? expressionPreset : null;
+  const mood = [want, now, 'happy', 'angry', 'surprised', 'sad'].find((m) => m && cap.byPreset?.[m]?.[k]);
+  if (!mood) return;
+  lab?.stopMotion?.();
+  stage.expressionDraft(mood, { face: 0, mouth: 0, ears: 0, tail: 0, wings: 0, ...levels }, expressionInfo(), A.settings.chains, A.settings.options);
+  stage.setExpressionPlaying?.(k !== 'face' && k !== 'mouth' || mood === 'talk');
+  clearTimeout(moodTimer); moodTimer = setTimeout(endMood, 4000);
+}
+function endMood() { if (!moodTimer) return; clearTimeout(moodTimer); moodTimer = 0; if (A && shownAvatar === A.id && show === 'source') { stage.expressionDraft?.('neutral', {}, expressionInfo(), A.settings.chains, A.settings.options); syncExpressions(true); } }
+// Gameplay sliders are settings of the game. What they do is shown on the original for a few seconds.
+let weatherTimer = 0;
+function showGameplay(k, v) {
+  if (!A || show !== 'source' || shownAvatar !== A.id) return;
+  const mood = { native_mood_ear_gain: [{ ears: v }, 'happy'], native_mood_tail_gain: [{ tail: v }, 'happy'], native_face_gain: [{ face: v }], native_face_mouth: [{ mouth: v }, 'talk'], native_viseme_mix: [{ mouth: v }, 'talk'] }[k];
+  if (mood) return showMood(...mood);
+  if (k !== 'wind_strength' && k !== 'wetness_strength') return;
+  const say = (e) => stage.environmentDraft?.(e, expressionInfo(), A.settings.chains, A.settings.options);
+  say(k === 'wind_strength' ? { wind: Math.min(v, 1.5) } : { wetness: Math.min(v, 1) });
+  clearTimeout(weatherTimer); weatherTimer = setTimeout(() => { if (A && show === 'source') { say({}); lab?.sync?.(true); } }, 4000);
+}
+bindHold($('#compareAll'), started);
+addEventListener('blur', () => setPeek(null));
+
 function compareNormals(on) {
   authoredNormals = !!on;
   stage.set('authoredNormals', authoredNormals);
@@ -646,6 +724,68 @@ const list = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} and ${l.at(-1)
 
 const LEGS = { standard: 'Standard bones', 'separate leg bones': 'Separate leg bones, handled' };
 
+// ---------------------------------------------------------------- body sliders (blendshapes)
+const shapeLists=new Map(); // avatar -> what its file has, asked once
+let shapeTurn=0,shapeFind='',shapeFaces=false,shapeMost=40;
+const shapeDelta=id=>async name=>{
+ const r=await fetch(`/api/avatar/${id}/shapes?name=${encodeURIComponent(name)}`,{headers:{'X-Token':T}});
+ if(!r.ok)throw new Error('This slider couldn\'t be read from the VRM.');
+ return r.arrayBuffer();
+};
+async function shapeView(){
+ if(!A||!stage.shapeDraft)return;
+ const id=A.id,turn=++shapeTurn;
+ try{if(await stage.shapeDraft({...V().shapes},shapeDelta(id))&&onAvatar(id)&&turn===shapeTurn){clearTimeout(shapeView.fur);shapeView.fur=setTimeout(()=>{if(onAvatar(id)){furView();queuePortrait();}},250);}}
+ catch(e){if(onAvatar(id))toast(e.message,true);}
+}
+function setShape(s,v,meta={}){
+ const all={...A.settings.shapes};
+ if(Math.abs(v-s.saved)<1e-4)delete all[s.name];else all[s.name]=v;
+ A.settings.shapes=all;
+ if(meta.soon)saveSoon(()=>({shapes:A.settings.shapes}),meta);else save({shapes:A.settings.shapes},meta);
+ $('#shapeState').textContent=shapeCount();
+ if(show==='source')void shapeView();
+}
+const shapeCount=()=>{const n=Object.keys(A?.settings.shapes||{}).length;return n?`${n} changed`:'';};
+async function drawShapes(){
+ const box=$('#shapeEditor');if(!box||!A)return;
+ const id=A.id;$('#shapeState').textContent=shapeCount();
+ if(!shapeLists.has(id)){
+   try{const list=await call(`/api/avatar/${id}/shapes`);shapeLists.set(id,list);}catch{shapeLists.set(id,[]);}
+   if(!onAvatar(id))return;
+ }
+ const list=shapeLists.get(id);box.hidden=!list.length;if(!list.length)return;
+ const root=$('#shapeControls'),rows=make('div',{className:'shape-list'}),said=make('p',{className:'small',role:'status'});
+ const now=s=>A.settings.shapes?.[s.name]??s.saved,pct=x=>Math.round(x*100)+' %';
+ const row=s=>{
+   const r=make('input',{type:'range',min:0,max:1,step:.01,value:now(s)}),o=make('output',{textContent:pct(now(s))});
+   r.setAttribute('aria-label',s.name);r.setAttribute('aria-valuetext',pct(now(s)));bindRangeHistory(r,'shape:'+s.name);
+   r.oninput=()=>{if(!onAvatar(id))return;if(show!=='source'){show='source';void load(true);}const v=+r.value;o.textContent=pct(v);r.setAttribute('aria-valuetext',pct(v));setShape(s,v,{...rangeMeta('shape:'+s.name,s.name),soon:true});back.hidden=was.hidden=!(s.name in A.settings.shapes);};
+   r.onchange=()=>flushEdits();
+   const back=make('button',{className:'plain shape-back',textContent:'Reset',title:'Back to '+pct(s.saved),hidden:!(s.name in (A.settings.shapes||{}))});
+   back.onclick=()=>{if(!onAvatar(id))return;setShape(s,s.saved,{label:s.name});fill();};
+   const was=beforeButton(()=>{const shapes={...A.settings.shapes};delete shapes[s.name];return {shapes};},s.name);was.hidden=back.hidden;
+   return make('label',{className:'fur-slider shape-row'},make('span',{textContent:s.name.replace(/_/g,' '),title:s.name}),make('span',{className:'shape-value'},was,back,o),r);
+ };
+ const fill=()=>{
+   const find=shapeFind.toLowerCase().split(/[\s_]+/).filter(Boolean),set=s=>s.name in (A.settings.shapes||{});
+   const hit=list.filter(s=>find.length?find.every(w=>s.name.toLowerCase().includes(w)):set(s)||s.saved>0||shapeFaces||!s.face);
+   hit.sort((a,b)=>set(b)-set(a)||(b.saved>0)-(a.saved>0)||a.face-b.face);
+   rows.replaceChildren(...hit.slice(0,shapeMost).map(row));
+   said.textContent=!hit.length?'No slider has that name.':hit.length>shapeMost?`The first ${shapeMost} of ${num(hit.length)}. Type a name to find others.`:'';
+   more.hidden=hit.length<=shapeMost;
+ };
+ const search=make('input',{type:'search',placeholder:'For example: belly, ears, tail',value:shapeFind});search.setAttribute('aria-label','Find a body slider');
+ search.oninput=()=>{shapeFind=search.value;shapeMost=40;fill();};
+ const faces=make('input',{type:'checkbox',checked:shapeFaces});faces.onchange=()=>{shapeFaces=faces.checked;fill();};
+ const more=make('button',{className:'plain',textContent:'Show more'});more.onclick=()=>{shapeMost+=80;fill();};
+ const reset=make('button',{className:'plain',textContent:'Reset all body sliders'});
+ reset.onclick=()=>{if(!onAvatar(id)||!Object.keys(A.settings.shapes||{}).length)return;A.settings.shapes={};save({shapes:{}},{label:'reset body sliders'});$('#shapeState').textContent='';void shapeView();fill();};
+ root.replaceChildren(make('p',{className:'small',textContent:'The blendshapes in your VRM, the ones you know from Unity and VRChat. They change the avatar for good, they can\'t be moved in the game. Unity often forgets their values when it exports a VRM, so set yours here again.'}),
+   search,rows,said,more,make('label',{className:'shape-faces'},faces,'Also show faces and expressions'),reset);
+ fill();
+}
+
 // ---------------------------------------------------------------- detailed fur
 const FUR_DEFAULT=Object.freeze({amount:0,mode:'auto',parts:{},length:1,width:1,lift:1,messy:1,face:1,body:1,limbs:1,tail:1,ruff:1,shade:1,sway:1,soft:1});
 const FUR_KIND={eyes:'eyes',mouth:'mouth or teeth',nose:'nose',claws:'claws or hooves',horns:'horns',pads:'paw pads',clothes:'clothes',gear:'accessory',private:'left out',clear:'see-through',hair:'already hair',wings:'wing or feathers',fur:'fur',tufts:'modelled fluff',body:'most of the body',unsure:'not sure',loose:'no bones'};
@@ -661,7 +801,7 @@ function furEstimate(f){
 // the fur in the 3D view: grown here for the original, the converter's own hairs for the last conversion
 function furView(){
  if(!A||shownAvatar!==A.id||!stage.growFur)return;
- const f=furConfig(),b=$('[data-tool="fur"]');
+ const f={...furConfig(),...peek?.fur},b=$('[data-tool="fur"]');
  if(b)b.hidden=show==='source'?!f.amount:!A.builds[A.settings.target]?.fur?.coat;
  if(show!=='source')return;
  const parts={},kinds={};
@@ -670,7 +810,10 @@ function furView(){
  stage.growFur({fur:{...f,parts,mode:undefined,shade:undefined},kinds,chains,height:A.info.height});
 }
 const furTry={wind:0,wet:0};
-function furSway(){const f=furConfig();stage.swayFur?.({sway:f.sway,soft:f.soft,shade:f.shade,...furTry});}
+function furSway(){const f={...furConfig(),...peek?.fur};stage.swayFur?.({sway:f.sway,soft:f.soft,shade:f.shade,...furTry,...(furBreeze?{wind:Math.max(furTry.wind,.7)}:{})});}
+// Movement sliders show nothing on a still coat, so a breeze blows while they are dragged.
+let furBreeze=0;
+function showFurMove(){clearTimeout(furBreeze);furBreeze=setTimeout(()=>{furBreeze=0;furSway();},4000);furSway();}
 function furSaid(p){
  if(p===null)return furView();
  furStatus(false);
@@ -709,9 +852,10 @@ function drawFur(){
  const slider=(k,label,min,max,step,format,redraw)=>{
    const r=make('input',{type:'range',min,max,step,value:f[k]}),o=make('output',{textContent:format(f[k])});
    r.setAttribute('aria-label',label);bindRangeHistory(r,'fur:'+k);
-   r.oninput=()=>{if(!onAvatar(id))return;const v=+r.value;o.textContent=format(v);r.setAttribute('aria-valuetext',format(v));setFur({[k]:v},{...rangeMeta('fur:'+k,label),soon:true});};
+   r.oninput=()=>{if(!onAvatar(id))return;const v=+r.value;o.textContent=format(v);r.setAttribute('aria-valuetext',format(v));setFur({[k]:v},{...rangeMeta('fur:'+k,label),soon:true});if(k==='sway'||k==='soft')showFurMove();back.hidden=v===FUR_DEFAULT[k];};
    r.onchange=()=>{flushEdits();if(redraw&&onAvatar(id))drawFur();};
-   return make('label',{className:'fur-slider'},make('span',{textContent:label}),o,r);
+   const back=beforeButton(()=>({fur:{[k]:FUR_DEFAULT[k]}}),label);back.hidden=f[k]===FUR_DEFAULT[k]||k==='amount';
+   return make('label',{className:'fur-slider'},make('span',{textContent:label}),make('span',{className:'shape-value'},back,o),r);
  };
  const pct=x=>Math.round(x*100)+' %';
  const body=[make('p',{className:'small',textContent:'A dense coat of real hairs in the colours of your avatar. It moves with everything the body does. Jason and Lucia can each have one. What it needs in the launcher folder is put there when you press Install, and Undo takes it out again.'}),
@@ -730,6 +874,8 @@ function drawFur(){
      c.onchange=()=>{if(!onAvatar(id))return;setFurPart(p.id,c.checked?1:0);drawFur();};
      list.append(make('label',{},c,make('span',{textContent:name,title:name}),make('small',{textContent:FUR_KIND[furGuess(p.id)[1]]||''})));
    }
+   const all=order.reduce((n,p)=>n+furGuess(p.id)[2],0),open_=f.mode==='auto'?order.filter(p=>furGuess(p.id)[1]==='unsure'&&f.parts[p.id]===undefined&&furGuess(p.id)[2]>.03*all).slice(0,4):[];
+   if(open_.length)body.push(make('p',{id:'furUnsure',className:'small',textContent:`Not sure about ${open_.map(p=>p.material_name&&p.material_name!==p.name?p.name+' · '+p.material_name:p.name).join(', ')}: no fur there for now. Tick it below if it should have some.`}));
    // the last two only try it out in the 3D view, they aren't settings of the avatar
    const test=(k,label,max,step,format)=>{
      const r=make('input',{type:'range',min:0,max,step,value:furTry[k]}),o=make('output',{textContent:format(furTry[k])});r.setAttribute('aria-label',label);
@@ -767,6 +913,7 @@ function drawFur(){
 function drawPanel() {
   lab?.sync();
   drawFur();
+  void drawShapes();
   const i = A.info, f = i.found, s = A.settings;
   $('#name').value = A.name;
   const by = [i.license.author && `By ${i.license.author}`, `VRM ${i.version}`, `${num(i.tris)} triangles`].filter(Boolean).join(', ');
@@ -937,13 +1084,21 @@ const SHINE = [['matte', 'Matte'], ['normal', 'Normal shine'], ['satin', 'Satin'
 const SLOTS = { color: 'Colour', normal: 'Normal', glow: 'Glow' };
 const scopeText = {
   live: 'Live on the original mesh',
+  about: 'Live. Close to what Convert makes, not exact to the millimetre',
+  swing: 'Live: the parts swing for a moment while you drag',
+  face: 'Live: shows an expression for a moment while you drag',
   portrait: 'Live portrait framing',
   convert: 'See after Convert',
-  game: 'Motion or shading: check in the game',
+  game: 'Only shows in the game',
   file: 'File size and loading, not a visual change'
 };
 const conversionOptions = new Set('detail_level sheet hide_covered arms legs shoulders hand_fit palm thumb tail_angle ear_angle wing_spread wing_back wing_size'.split(' '));
+const POSE = { tail_angle: 'tail', ear_angle: 'ears', shoulders: 'shoulders', palm: 'palm', thumb: 'thumb', wing_spread: 'wings', wing_back: 'wings', wing_size: 'wings' };
+const SWING = { tail_soft: ['tail'], ears_soft: ['ears'], hair_soft: ['hair'], wings_soft: ['wings'], tail_weight: ['tail', true], wing_weight: ['wings', true] };
 function scopeOf(k) {
+  if (POSE[k] && poseAvailable[POSE[k]]) return ['tail_angle', 'ear_angle'].includes(k) ? 'live' : 'about';
+  if (webglAvailable && SWING[k] && !A?.swing_from) return 'swing';
+  if (webglAvailable && ['face_strength', 'tail_mood', 'ear_mood'].includes(k)) return 'face';
   if (k === 'normal_strength' || k === 'glow' || (k === 'tail_angle' && poseAvailable.tail) || (k === 'ear_angle' && poseAvailable.ears)) return 'live';
   if (k.startsWith('portrait_')) return 'portrait';
   if (k === 'packed') return 'file';
@@ -1170,7 +1325,11 @@ function previewOption(k, v) {
     if (authoredNormals) compareNormals(false);
     liveEdit(() => stage.normalStrength(v));
   } else if (k === 'glow') liveEdit(() => stage.set('glow', !!v));
-  else if ((k === 'tail_angle' && poseAvailable.tail) || (k === 'ear_angle' && poseAvailable.ears)) liveEdit(applyDraftPose);
+  else if (POSE[k] && (poseAvailable[POSE[k]] || show !== 'source')) liveEdit(applyDraftPose);
+  else if (k === 'hand_fit') liveEdit(applyDraftPose);
+  else if (SWING[k]) liveEdit(() => showSwing(...SWING[k]));
+  else if (k === 'face_strength') liveEdit(() => showMood({ face: v }));
+  else if ((k === 'tail_mood' || k === 'ear_mood') && v) liveEdit(() => showMood({ [k === 'tail_mood' ? 'tail' : 'ears']: 1 }, 'happy'));
   else if (show === 'source' && ['auto_swing','springs','ear_angle','tail_angle','ear_mood','tail_mood'].includes(k)) { applyDraftPose(); queuePortrait(); }
   else if (scopeOf(k) === 'portrait') queuePortrait();
 }
@@ -1269,7 +1428,10 @@ function drawRow(r, o, set) {
       flushEdits(); drawOpts();
       if (focused) document.querySelector(`[data-k="${r.k}"] input[type="range"]`)?.focus({ preventScroll: true });
     };
-    const line = make('label', { className: 'line' }, make('span', { textContent: r.name }), s, out);
+    const before = beforeButton(() => ({ options: { [r.k]: S.defaults[r.k] } }), r.name), can = () => ['live', 'about'].includes(scopeOf(r.k)) && r.k !== 'normal_strength';
+    before.hidden = !can() || JSON.stringify(o[r.k]) === JSON.stringify(S.defaults[r.k]);
+    s.addEventListener('input', () => { before.hidden = !can() || o[r.k] === S.defaults[r.k]; });
+    const line = make('label', { className: 'line' }, make('span', { textContent: r.name }), s, out, before);
     if ('auto' in r && !auto) {
       const b = make('button', { className: 'plain auto', textContent: 'Automatic' });
       b.onclick = () => { set(r.k, 'auto',false,{label:r.name}); drawOpts(); };
@@ -1293,7 +1455,7 @@ function drawChains() {
     by.get(k).push(c);
   }
   const all = [...by.values()], main = all.filter((l) => l.some((c) => c.size > 0.08 || s[c.id])), show = allChains ? all : main;
-  const box = make('div', { className: 'chains' }, make('p', { className: 'small', textContent: 'Change what each piece counts as. The game calculates its motion; it is not simulated here.' }));
+  const box = make('div', { className: 'chains' }, make('p', { className: 'small', textContent: 'Change what each piece counts as. Dragging Softness lets that piece swing on the model for a moment. The game\'s own movement can differ a little.' }));
   box.append(...show.map((l) => {
     const c = l[0], now = s[c.id] || {}, word = c.how === 'none' ? 'doesn\'t swing' : { 0: 'tail', 1: 'ear', 2: 'hair or cloth', 3: 'whisker', 4: 'wing' }[c.kind] || 'swings';
     const put = (x, later,meta={label:'chain kind'}) => {
@@ -1309,7 +1471,7 @@ function drawChains() {
     const r = make('input', { type: 'range', min: -2, max: 2, step: 0.25, value: Math.log2(v), disabled: still });
     r.setAttribute('aria-label', `Softness of ${c.name}`);
     bindRangeHistory(r,'chain:'+c.id);
-    r.oninput = () => { out.textContent = times(2 ** +r.value); put({ soft: 2 ** +r.value }, true,rangeMeta('chain:'+c.id,'chain softness')); };
+    r.oninput = () => { out.textContent = times(2 ** +r.value); put({ soft: 2 ** +r.value }, true,rangeMeta('chain:'+c.id,'chain softness')); liveEdit(() => showSwing(new Set(l.map((q) => String(q.id))))); };
     r.onchange=()=>flushEdits();
     const e = make('div', { className: 'chain' }, make('strong', { textContent: c.name + (l.length > 1 ? ` and ${l.length - 1} more` : ''), title: l.map((x) => x.name).join(', ') }), kind, make('div', { className: 'line' }, make('span', { textContent: 'Softness' }), r, out));
     return e;

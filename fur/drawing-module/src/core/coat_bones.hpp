@@ -8,7 +8,7 @@ namespace modmee::coat {
 struct Bone {uint32_t id;int index,parent;float at[3],rot[4];}; // parent = place in this list
 struct Role {int bone,other;};
 struct Extra {int joint,bone,anchor;};
-inline constexpr int bones=358,roles=23,pelvis=1;
+inline constexpr int bones=358,roles=24,pelvis=1;
 inline constexpr Bone boneOfJason[bones]={
     {0x6686685cu,0,-1,{0.0f,0.01212f,0.05605f},{0.0f,0.0f,1.0f,0.0f}},
     {0x8133de19u,1,0,{0.0f,0.01212f,0.05605f},{-0.70711f,0.0f,0.70711f,0.0f}},
@@ -737,7 +737,7 @@ inline constexpr Role roleOfJason[roles]={
     {13,12}, // R_Calf
     {15,14}, // L_Foot
     {17,16}, // R_Foot
-    {24,24}, // Spine2
+    {24,24}, // Spine3
     {27,26}, // Spine5
     {30,29}, // L_Clavicle
     {32,31}, // R_Clavicle
@@ -753,6 +753,7 @@ inline constexpr Role roleOfJason[roles]={
     {53,53}, // R_ForearmRollA
     {54,54}, // R_ForearmRollB
     {55,55}, // Neck0
+    {21,21}, // Spine2
 };
 inline constexpr Role roleOfLucia[roles]={
     {3,1}, // Hips
@@ -762,7 +763,7 @@ inline constexpr Role roleOfLucia[roles]={
     {13,12}, // R_Calf
     {15,14}, // L_Foot
     {17,16}, // R_Foot
-    {24,24}, // Spine2
+    {24,24}, // Spine3
     {27,26}, // Spine5
     {30,29}, // L_Clavicle
     {32,31}, // R_Clavicle
@@ -778,6 +779,7 @@ inline constexpr Role roleOfLucia[roles]={
     {53,53}, // R_ForearmRollA
     {54,54}, // R_ForearmRollB
     {55,55}, // Neck0
+    {21,21}, // Spine2
 };
 // Filled once from the coat's data file, before the coat is made (garment_studio/private_coat_data.hpp).
 inline constexpr int extras=64,shifts=48,shapes=36,carriers=96;

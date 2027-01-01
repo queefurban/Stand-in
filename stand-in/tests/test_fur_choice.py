@@ -22,6 +22,11 @@ P = lambda i, m, n="Mesh", t=1000, s=True: dict(id=i, material_name=m, name=n, t
 parts = [P("a", "Material_1", t=20000), P("b", "Eyes"), P("c", "Material_2"), P("d", "Hoodie", t=30000), P("e", "Fur", s=False)]
 g = f.guess(parts)
 ok("without a name the biggest open part is the body", g["a"] == (True, "body") and not g["c"][0] and not g["d"][0] and not g["e"][0], str(g))
+t = [P("a", "Body", t=900), P("t", "Material.001", "Circle.002", t=900), P("r", "Metal", "Ring"), P("n", "SergalHairColor", "Side_NeckFluff"), P("h", "HairColor", "Side_Hair")]
+g = f.guess(t, None, {"t", "r"})
+ok("an unnamed part on the tail's bones is the tail, a ring there is not, fluff in the hair's material is fluff", g["t"] == (True, "fur") and not g["r"][0] and g["n"] == (True, "tufts") and not g["h"][0] and not f.guess(t)["t"][0], str(g))
+g = f.guess([P("a", "Material_1", t=900), P("t", "Material_2", t=900)], dict(a=900, t=400), {"t"})
+ok("a tail found that way doesn't keep the body from being found", g["a"] == (True, "body") and g["t"][0], str(g))
 ok("automatic takes it", f.chosen(f.DEFAULT, parts) == {"a": 1.0})
 ok("a tick adds, another one takes away", f.chosen(dict(f.DEFAULT, parts={"a": 0, "c": 1.5}), parts) == {"c": 1.5})
 ok("picked parts only", f.chosen(dict(f.DEFAULT, mode="pick", parts={"d": 1}), parts) == {"d": 1} and f.chosen(dict(f.DEFAULT, mode="pick"), parts) == {})

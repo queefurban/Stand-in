@@ -170,13 +170,15 @@ export class FurPreview {
   // what: {fur, hidden, cut, build}. Only the newest wish counts; one is worked on at a time.
   want(stage, what) {
     if (!what.fur.amount) { this.id++; this.name = null; this.count = 0; this.wait = null; this.drop(); this.changed(); return; }
-    const name = JSON.stringify([what.fur, what.hidden, what.cutName, stage.furColours]);
+    const name = JSON.stringify([what.fur, what.hidden, what.cutName, stage.furColours, stage.shapes?.revision]);
     if (name === this.name) return;
     this.name = name; this.wait = { stage, what }; this.next();
   }
   next() {
     if (this.busy || !this.wait) return;
     const { stage, what } = this.wait; this.wait = null;
+    if (this.worker && this.shapeOf !== stage.shapes?.revision) { this.worker.terminate(); this.worker = null; this.cutKey = null; }  // the skin has another form now
+    this.shapeOf = stage.shapes?.revision;
     if (!this.worker) {
       const r = this.rest && skinOf(this.rest, { ...what, pixels: (o) => stage.pixels(o), pixelsOf: (t) => stage.pixelsOf(t) });
       if (!r) { this.count = -1; this.changed(); return; }

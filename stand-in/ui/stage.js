@@ -5,6 +5,8 @@ import { OrbitControls } from '/ui/vendor/controls/OrbitControls.js';
 import { roughness, tuneMaterial, setGlowMask, readSurface } from '/ui/preview-material.js';
 import { ExpressionPreview, emptyExpressionCapabilities } from '/ui/preview-expression.js';
 import { FurPreview, remember } from '/ui/preview-fur.js';
+import { ShapePreview } from '/ui/preview-shape.js';
+import { BodyPreview, SwingPreview } from '/ui/preview-body.js';
 import { MotionPreview, emptyMotionCapabilities, wetRoughness } from '/ui/preview-motion.js';
 
 const X = new THREE.Vector3(1, 0, 0), Y = new THREE.Vector3(0, 1, 0), Z = new THREE.Vector3(0, 0, 1);
@@ -153,6 +155,7 @@ export class Stage {
     this.hidden = new Set();
     this.cut = {};
     this.loads = 0;
+    this.shapes = new ShapePreview();
     this.fur = new FurPreview(() => { this.fur.show(this.flags.fur); this.apply(); this.onFur?.(this.fur); });
     this.furColours = 0;
     new ResizeObserver(() => this.size()).observe(canvas.parentElement);
@@ -211,11 +214,12 @@ export class Stage {
       // Wind is layered last on the current source pose, and removed before
       // evaluating the next one. A paused sample holds wind and body exactly.
       const mp=this.motionPreview, wind=mp?.wind;
-      wind?.strip();
+      wind?.strip();this.swing?.strip();
       if (this.flags.walk && this.bones) { this.step(t / 1000); this.draw(); }
       if (mp?.step(t)) this.draw();
       if (this.expressionPreview?.step(t)) this.draw();
       const advance=mp?.clip && mp.clip!=='idle' ? mp.playing : this.expressionPreview?.state ? this.expressionPreview.isPlaying() : true;
+      if (this.swing?.tick(t)) this.draw();
       if(wind?.tick(t,advance)) this.draw();
       if (this.portraitDirty) this.paintFrame();
       if (this.fur.hairs.length) { this.model?.updateMatrixWorld(true); if (this.fur.step(t)) this.draw(); }
@@ -254,7 +258,7 @@ export class Stage {
     this.owned=this.bitmapLease=null;
     this.pictureJobs=this.pictureSlots=this.pictureOwned=null;
     this.fur.clear();
-    this.expressionPreview = this.motionPreview = null;
+    this.expressionPreview = this.motionPreview = this.bodyPreview = this.swing = null;
     this.weatherWetness = 0;
     this.frameBounds = this.fitBounds = this.previewNodes = this.posed = null;
     this.portraitDirty = false;
@@ -383,6 +387,7 @@ export class Stage {
       this.ctl.target.multiplyScalar(k);
       this.cam.position.multiplyScalar(k);
     }
+    this.shapes.load(kind==='source' ? this.meshes : []);
     this.expressionPreview=kind==='source' ? new ExpressionPreview(g,this.meshes,this.previewNodes,root,h) : null;
     // glTF may omit an unweighted humanoid parent from its skin palette.
     // If that indexed transform is the actual ancestor of a weighted limb,
@@ -394,6 +399,8 @@ export class Stage {
       if(Number.isInteger(i)&&!o.isMesh&&!motionNodes.has(String(i)))motionNodes.set(String(i),o);
     });
     if(kind==='source'){this.fur.rest=remember(this.meshes,root);this.humanoid=g.parser.json.asset?.extras?.standinHumanoid;}
+    this.bodyPreview=kind==='source' ? new BodyPreview(g,motionNodes,root) : null;
+    this.swing=this.bodyPreview ? new SwingPreview(this.bodyPreview,root) : null;
     this.motionPreview=kind==='source' ? new MotionPreview(g,this.meshes,motionNodes,root,this.expressionPreview) : null;
     this.weatherWetness=0;
     this.ctl.update();
@@ -420,7 +427,7 @@ export class Stage {
     // neutral and both animated wag directions; restore the exact pose.
     const bounds=this.measureVisibleBounds();
     const wind=this.motionPreview?.wind;
-    wind?.strip();
+    wind?.strip();this.swing?.stop();
     try {
       if(this.kind==='source'&&this.expressionPreview?.state)
         this.expressionPreview.sampleMotion(()=>bounds.union(this.measureVisibleBounds(1200)));
@@ -484,13 +491,18 @@ export class Stage {
   // Local source pose only. Converter pose.tilt rotates the outer root(s) in
   // armature world X. Blender Z-up <-> glTF Y-up is itself an X rotation.
   // Chain IDs are source node indices (never guess bones from their names).
-  poseDraft(chains=[], overrides={}, opts={}) {
-    const support = {tail:false, ears:false};
+  poseDraft(chains=[], overrides={}, opts={}, target='jason') {
+    const support = {tail:false, ears:false, shoulders:false, palm:false, thumb:false, wings:false};
     if (this.kind!=='source' || !this.previewNodes) return support;
-    this.motionPreview?.wind.strip();
+    this.motionPreview?.wind.strip();this.swing?.strip();
     this.expressionPreview?.restoreBones();
     for (const [b,q] of this.posed) b.quaternion.copy(q);
     this.posed.clear();
+    if (this.bodyPreview) {
+      Object.assign(support,this.bodyPreview.apply({target,chains,overrides,opts}));
+      // a movement sample starts from where the shoulders are now
+      for (const [b,r] of this.motionPreview?.body?.rest || []) if (this.bodyPreview.rest.has(b)&&b!==this.motionPreview.body.h) r.p.copy(b.position);
+    }
     this.model.updateMatrixWorld(true);
     const wanted={tail:new Set(), ears:new Set()};
     for (const c of chains) {
@@ -518,6 +530,13 @@ export class Stage {
     return support;
   }
 
+  // Softness or weight: the parts swing for a few seconds. Gives the number of moving joints.
+  swingDraft(what, settings, lean=false) {
+    if (this.kind!=='source' || !this.swing) return 0;
+    this.motionPreview?.wind.strip();
+    const n=this.swing.start(what,settings,lean);this.draw();return n;
+  }
+
   expressionCapabilities(info, overrides={}, opts={}) {
     return this.kind==='source' && this.expressionPreview ?
       this.expressionPreview.caps(info,overrides,opts) : emptyExpressionCapabilities();
@@ -525,7 +544,7 @@ export class Stage {
 
   expressionDraft(preset, levels, info, overrides={}, opts={}) {
     if(this.kind!=='source' || !this.expressionPreview) return emptyExpressionCapabilities();
-    this.motionPreview?.wind.strip();
+    this.motionPreview?.wind.strip();this.swing?.strip();
     if(preset!=='neutral' && this.motionPreview?.clip!=='idle')this.motionPreview?.set('idle');
     const caps=this.expressionPreview.set(preset,levels,info,overrides,opts);
     // Merely refreshing the closed Expressions inspector may request
@@ -540,7 +559,7 @@ export class Stage {
   motionDraft(clip='idle', opts={}) {
     const mp=this.motionPreview;
     if(this.kind!=='source' || !mp || !Object.hasOwn(mp.caps().clips,clip) || !mp.caps().clips[clip])return false;
-    mp.wind.strip();
+    mp.wind.strip();this.swing?.strip();
     if(clip!=='idle' && this.expressionPreview?.state)this.expressionPreview.set('neutral',{});
     if(clip!=='idle' && this.flags.walk && this.bones){this.flags.walk=false;this.stand();}
     const ok=mp.set(clip,opts);this.draw();return ok;
@@ -670,6 +689,20 @@ export class Stage {
     this.onFur?.(null);
   }
 
+  // Body sliders. values: {slider: 0..1}; fetchDelta(name) gets what a slider does, once.
+  async shapeDraft(values, fetchDelta) {
+    if (this.kind !== 'source' || !this.model) return false;
+    const mine = this.loads, s = this.shapes;
+    const miss = Object.keys(values).filter((n) => !s.has(n));
+    if (miss.length) {
+      const got = await Promise.all(miss.map(fetchDelta));
+      if (mine !== this.loads) return false;
+      miss.forEach((n, i) => s.learn(n, got[i]));
+    }
+    if (!s.apply(values)) return false;
+    this.draw();
+    return true;
+  }
   // The live fur of the original. what: {fur, kinds, chains, height}; null = nothing to show.
   growFur(what) {
     if (this.kind !== 'source' || !this.model) return;

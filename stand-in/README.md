@@ -71,7 +71,7 @@ Stand-In reads `.vrm` files, version 0.x and 1.0. **An FBX has to be exported as
 3. Click the avatar's FBX, open the **Rig** tab, and check that **Animation Type** is **Humanoid**. VRChat avatars already have this.
 4. Put the avatar in the scene the way you want it: turn off clothes and props you don't want.
 5. Select the avatar in the scene and choose **VRM1 > Export VRM 1.0…** in the menu bar. Fill in a name and an author, then export.
-6. Only if you changed body sliders (blend shapes such as chest, hips or belly): a normal export forgets them. Tick **Freeze Mesh** and **Freeze Mesh Use Current Blend Shape Weight** on the export window's **ExportSettings** tab before you export.
+6. Only if you changed body sliders (blend shapes such as chest, hips or belly): a normal export forgets them. You can set them in Stand-In instead, under Looks, **Body sliders**. To keep them in the file, tick **Freeze Mesh** and **Freeze Mesh Use Current Blend Shape Weight** on the export window's **ExportSettings** tab before you export.
 
 What carries over:
 
@@ -210,6 +210,16 @@ used. The optional experimental native runtime remains unchanged and off.
 Public one-click updates verify official ZIP and manifest and roll back both
 app and native runtime on failure; this marked test copy cannot self-update.
 
+
+### Body sliders and live comparison
+
+In Looks, open **Body sliders** to change the blendshapes in your VRM, the ones you know from Unity and VRChat. They start
+where the avatar was saved. Clothes, fluff and wings with a slider of the same name follow. Convert bakes your choice in.
+
+The sliders show what they do on the model while you move them. Shoulders, hands, thumbs and wings are close to what
+Convert makes, not exact to the millimetre. Softness and weight play a short swing, because they only show in movement.
+Hold **Before** next to a slider to see the avatar without that change, or **Before** above the model to see it without
+any of them. Detail sliders can only be judged after Convert.
 
 ### Fur
 
