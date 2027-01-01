@@ -1,14 +1,39 @@
 # Stand-In
 
-Play GTA VI with your own avatar as Jason or Lucia. Stand-In turns a VRM file into a character the game can use: with fingers, face, swinging ears and tails, and wings that hang. Everything runs on your own PC and nothing is uploaded. Once a day it looks on GitHub for a newer version; you can turn that off in Settings.
+**Play GTA VI as your own avatar, with real fur.**
 
-**Fur, since 2.4.0.** A coat of up to 296,000 real hairs for any furry avatar, in its own colours and glow. It moves with the body, Jason and Lucia can both have one, and you see it on the 3D model while you change it. Convert and Install existing avatars once more to add it.
+Stand-In turns a VRM avatar into Jason or Lucia. It's made for humanoid avatars of any kind, furry ones above all, the way people have them for VRChat.
 
-It's made for humanoid avatars of any kind, furry ones above all, the way people have them for VRChat.
+### [Download the newest version](../../releases/latest)
 
-![Avatar Studio with a synthetic test model](docs/standin.png)
+Get the file called `Stand-In-….zip`, unpack it, and open **Setup guide.html**. It has every step with pictures.
 
-**[Download the newest version](../../releases/latest)** (the file called `Stand-In-….zip`), unpack it, and open **Setup guide.html**. It has every step with pictures.
+![A fruit bat avatar with fur on a balcony above the city, in the game](docs/hero.jpg)
+
+| Up close | Wet | In a storm |
+|:---:|:---:|:---:|
+| <img src="docs/close.jpg" width="260" alt="Close-up of the fur on the face and ears"> | <img src="docs/wet.jpg" width="260" alt="The same avatar with wet, dark fur at a pool"> | <img src="docs/storm.webp" width="260" alt="Moving picture: fur and wings in a storm"> |
+
+All of these are from the game. The avatar was made with Stand-In and is not part of the download.
+
+## What it does
+
+**Fur**
+- Up to **296,000 real hairs** in your avatar's own colours and glow. Jason and Lucia can both have a full coat at the same time.
+- It follows the whole body, moves in the wind, and gets dark, flat and shiny when it's wet.
+- Stand-In finds the furry parts by itself. You can correct the list, and set length, thickness, darker roots and a neck ruff.
+
+**Everything else**
+- The avatar keeps its full detail and moves like the character: fingers, face, mouth, blinking and breathing.
+- Ears and tail swing and show a mood. Wings hang and fold.
+- Glowing markings from your avatar glow in the game too.
+- Head hidden in first person, and your avatar's face in the character switch.
+
+**You see it before you play**
+
+![The Stand-In window: the avatar with fur in the 3D view, the fur settings beside it](docs/app.jpg)
+
+The 3D view shows the fur and most other settings while you change them. Everything runs on your own PC and nothing is uploaded. Once a day Stand-In looks on GitHub for a newer version and offers an **Update** button; you can turn that off in Settings.
 
 ## What you need
 
@@ -25,7 +50,14 @@ It's made for humanoid avatars of any kind, furry ones above all, the way people
 3. Pick **Jason** or **Lucia**. For fur, open **Fur** under Looks and move the slider. Then press **Convert**, then **Install**.
 4. Start the game, save, and press **F2**.
 
-Both steps have an **Undo**.
+Converting with fur takes two to four minutes. The mod and every avatar have an **Undo**.
+
+| Key in the game | What it does |
+|---|---|
+| **F2** | Avatars on and off |
+| **F3** | Fur off and on, for the character you play |
+| **Shift+F3** | Car pose: tail to the side, wings folded in |
+| **F5** | The mod's menu |
 
 **Game not found, or another launcher?** Press **Choose game folder** in the installer and pick the folder that has `game_scarlett_master.exe` in it. In VIper, turn on your launcher under **Your runtimes**. The setup guide has the details under "Pick the game folder yourself".
 
@@ -33,6 +65,7 @@ Both steps have an **Undo**.
 
 - This is an early version that has only run on a few PCs. **Copy your saves first.** A mod like this can crash the game.
 - A full coat of fur costs frame rate. If the game gets too slow, use fewer hairs.
+- Fur takes a few seconds longer than the avatar. After starting the game, the character you don't play has none until you have switched once.
 - Story mode only. Don't go online with mods.
 - The avatar needs the character's default outfit.
 - Nothing see-through is drawn on an avatar: glasses come out solid.
@@ -41,7 +74,7 @@ Both steps have an **Undo**.
 
 ## Something doesn't work
 
-The guide has a list of what you might see and what to do. If that doesn't help, start **3 Report a problem** right afterwards and [open an issue](../../issues/new/choose). Look through the zip before you attach it: everybody can see it.
+The guide has a list of what you might see and what to do. If that doesn't help, start **3 Report a problem** right afterwards and [open an issue](../../issues/new/choose). Update first: your problem may be fixed already. Look through the zip before you attach it: everybody can see it.
 
 ## What is in this repository
 
@@ -51,7 +84,7 @@ The guide has a list of what you might see and what to do. If that doesn't help,
 | `avatar-mod` | The installer, the settings, and in `source` the source of the mod itself. `BUILD.md` says how to build it |
 | `fur` | The source of the programs that make and draw the fur. `BUILD.md` says how to build them. The finished ones are in `stand-in/engine/coat` |
 | `release-files` | The files that lie on top in the download |
-| `docs` | The setup guide and its pictures |
+| `docs` | The setup guide, and the pictures on this page |
 
 Tests: `stand-in/tests`. The first line of each file says how to start it.
 
