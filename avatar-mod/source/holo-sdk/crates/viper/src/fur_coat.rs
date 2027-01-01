@@ -311,8 +311,20 @@ fn glow(g:&Game<'_>,a:Activation,sw:&NativePedMeshSwap){
  let Some((dh,near,far))=crate::native_mesh::coat_groups(g,person().item,c) else{return};
  if !near.iter().chain(&far).any(|s|sw.host_sgs.contains(s)){crate::native_mesh::coat_glow_step(g,dh,&near,&far,sw)}
 }
+/// Once every half second: the coats there are, whoever wears them, for ray tracing.
+fn rays(g:&Game<'_>){
+ static NEXT:AtomicU64=AtomicU64::new(0);
+ let now=clock();if now<NEXT.load(SeqCst){return}
+ NEXT.store(now+500,SeqCst);
+ let items=[PEOPLE[0].item,PEOPLE[1].item];
+ let me=g.player().ok().and_then(|p|p.model().ok()).map(|m|m.hash());
+ let v:Vec<(usize,bool)>=g.peds().iter().filter_map(|p|crate::native_mesh::coat_handler(p,&items)).map(|(dh,k)|(dh,me==Some(PEOPLE[k].model))).collect();
+ crate::native_mesh::coat_rays(&v);
+ crate::native_mesh::pose_room_check();
+}
 /// Once a frame. `on`: the avatar is switched on, `avatar`: it is drawn right now.
 pub fn tick(g:&Game<'_>,on:bool,avatar:bool,swap:Option<&NativePedMeshSwap>){
+ rays(g);
  let now=clock();let mut r=RUN.lock();
  let Some(a)=r.asked else{
   if !on||now>=r.until||now<r.next{return}

@@ -18387,8 +18387,231 @@ fn rd_install() -> bool {
     ok
 }
 
+// 12-31 (toml native_pose_room): every picture the game writes its posed characters into two pools, 26 and 52 MB. One fur coat is
+// 25 MB, so with two of them the second pool runs over in every picture and characters end up in the other one: their shadows jump.
+// Measured: 54 to 57 MB with both coats on, 26 to 35 with one. The game makes the pools once, early; only the number of elements (4 bytes
+// each) in its code is changed, before it runs. The limits follow later, and only if the pools really have the new size.
+struct PosePool { site: u32, old: u32, new: u32, buffer: u32, limit: u32 }
+const POSE_POOLS: [PosePool; 2] = [
+    PosePool { site: 0x027C_0546, old: 0x64_0000, new: 0x100_0000, buffer: 0x0856_2638, limit: 0x0856_2650 },
+    PosePool { site: 0x027C_05F0, old: 0xC8_0000, new: 0x190_0000, buffer: 0x0856_2660, limit: 0x0856_2678 },
+];
+/// What both pools hold together, for the game's "nearly full".
+const POSE_ALL: u32 = 0x078A_9B98;
+/// 0 not tried, 1 waits for the pools, 2 done or given up.
+static POSE_STATE: RdU32 = RdU32::new(0);
+
+/// mov edx, elements
+fn pose_code(n: u32) -> [u8; 5] {
+    let b = n.to_le_bytes();
+    [0xBA, b[0], b[1], b[2], b[3]]
+}
+
+/// The new limits in bytes and their sum, if pools of `have` elements are all of the new size.
+fn pose_limits(have: [u32; 2]) -> Option<([u32; 2], u32)> {
+    if have.iter().zip(&POSE_POOLS).any(|(h, p)| *h != p.new) {
+        return None;
+    }
+    // The game keeps a place as 24 bits of 16 bytes, and refuses from 0x0FFFFFF0 on.
+    let l = [have[0].checked_mul(4)?, have[1].checked_mul(4)?];
+    (l.iter().all(|x| *x < 0x0FFF_FFF0)).then_some(())?;
+    Some((l, l[0].checked_add(l[1])?))
+}
+
+/// As early as the mod runs. Does nothing once the game has made its pools.
+pub fn pose_room_early(on: bool) {
+    if POSE_STATE.load(RdRel) != 0 {
+        return;
+    }
+    if !on {
+        POSE_STATE.store(2, RdRel);
+        crate::log!("pose room: off (native_pose_room)");
+        return;
+    }
+    // SAFETY: two words of the game's own data, read only.
+    let made = POSE_POOLS.iter().any(|p| unsafe { core::ptr::read_volatile(game_addr(p.buffer) as *const usize) } != 0);
+    if made {
+        // After a reload of the mod the pools can have the new size already: the check below tells.
+        POSE_STATE.store(1, RdRel);
+        crate::log!("pose room: the game has made its pools already");
+        return;
+    }
+    let (base, size) = (viper_rt::hooks::game_base(), viper_rt::hooks::game_size());
+    for (i, p) in POSE_POOLS.iter().enumerate() {
+        // SAFETY: one number in the game's start-up code, compared first; that code runs once, later.
+        if let Err(e) = unsafe { viper_rt::hooks::patch_bytes(base, size, p.site, &pose_code(p.old), &pose_code(p.new), true) } {
+            for q in &POSE_POOLS[..i] {
+                // SAFETY: as above, back to what it was.
+                let _ = unsafe { viper_rt::hooks::patch_bytes(base, size, q.site, &pose_code(q.old), &pose_code(q.new), false) };
+            }
+            POSE_STATE.store(2, RdRel);
+            crate::log!("pose room: OFF, the game's code is not as expected ({e}): shadows can jump with two coats");
+            return;
+        }
+    }
+    POSE_STATE.store(1, RdRel);
+    crate::log!("pose room: larger pools asked for, before the game makes them");
+}
+
+/// Every half second until the pools are there.
+pub fn pose_room_check() {
+    if POSE_STATE.load(RdRel) != 1 {
+        return;
+    }
+    let mut have = [0u32; 2];
+    for (h, p) in have.iter_mut().zip(&POSE_POOLS) {
+        let Some(b) = rd_chk::<usize>(game_addr(p.buffer)).filter(|&b| plausible(b)) else { return };
+        let Some(n) = rd_chk::<u32>(b + 8) else { return };
+        // The game writes its own limit after the pool; before that there is nothing to change.
+        if rd_chk::<u32>(game_addr(p.limit)).unwrap_or(0) == 0 {
+            return;
+        }
+        *h = n;
+    }
+    if rd_chk::<u32>(game_addr(POSE_ALL)).unwrap_or(0) == 0 {
+        return;
+    }
+    POSE_STATE.store(2, RdRel);
+    let Some((limits, all)) = pose_limits(have) else {
+        crate::log!("pose room: TOO LATE, the pools have {} and {} elements: shadows can jump with two coats", have[0], have[1]);
+        return;
+    };
+    for (p, l) in POSE_POOLS.iter().zip(limits) {
+        // SAFETY: aligned words of the game's data, which it only reads after start-up; the pools were checked to be that large.
+        unsafe { (*(game_addr(p.limit) as *const RdU32)).store(l, RdOut) };
+    }
+    // SAFETY: as above.
+    unsafe { (*(game_addr(POSE_ALL) as *const RdU32)).store(all, RdOut) };
+    crate::log!("pose room: on, {} and {} MB instead of 26 and 52", limits[0] / 1_000_000, limits[1] / 1_000_000);
+}
+
+#[cfg(test)]
+mod pose_room_tests {
+    use super::*;
+    #[test]
+    fn limits_only_for_the_new_pools() {
+        assert_eq!(pose_limits([0x100_0000, 0x190_0000]), Some(([0x400_0000, 0x640_0000], 0xA40_0000)));
+        assert_eq!(pose_limits([0x64_0000, 0xC8_0000]), None);
+        assert_eq!(pose_limits([0x100_0000, 0xC8_0000]), None);
+        // Two coats of 888,000 points at 28 bytes and the most others measured fit in one pool, and two coats alone in the smaller one.
+        assert!(2 * 888_000 * 28 + 10_000_000 < 0x640_0000 && 2 * 888_000 * 28 < 0x400_0000);
+    }
+    #[test]
+    fn code_is_the_games() {
+        assert_eq!(pose_code(0x64_0000), [0xBA, 0x00, 0x00, 0x64, 0x00]);
+        assert_eq!(pose_code(0xC8_0000), [0xBA, 0x00, 0x00, 0xC8, 0x00]);
+    }
+}
+
+/// 12-31 (toml native_coat_rays): which fur coats ray tracing gets. 0 none, 1 that of the played character, 2 all, 3 (default) the
+/// played one's if the game's space for posed points leaves room for everybody else.
+/// The game poses all characters for ray tracing into one space a frame. Two coats (888,000 points each) fill it; every character after
+/// that is refused, and its shadow is then that of a plain stand-in body in another pose. What is drawn doesn't come from there.
+pub static NATIVE_COAT_RAYS: core::sync::atomic::AtomicU32 = core::sync::atomic::AtomicU32::new(3);
+/// The only call of the function that hands one character to ray tracing: (its frame data, the item whose first word is the draw handler).
+const CR_SITE: u32 = 0x0326_28E2;
+const CR_FN: u32 = 0x0326_6D10;
+/// u32 points used this frame, and how many there is space for.
+const CR_USED: u32 = 0x0840_D90C;
+const CR_SPACE: u32 = 0x0842_07DC;
+/// A coat and everybody else.
+const CR_ROOM: u32 = 1_900_000;
+static CR_OUT: [RdUsize; 8] = [const { RdUsize::new(0) }; 8];
+static CR_ORIG: RdUsize = RdUsize::new(0);
+static CR_STATE: RdU32 = RdU32::new(0);
+/// Characters left out, and characters handed over when the space was already full.
+static CR_LEFT: RdU32 = RdU32::new(0);
+static CR_FULL: RdU32 = RdU32::new(0);
+
+/// Whether ray tracing gets a coat.
+pub fn coat_in_rays(setting: u32, space: u32, played: bool) -> bool {
+    match setting {
+        0 => false,
+        1 => played,
+        2 => true,
+        _ => played && space >= CR_ROOM,
+    }
+}
+
+/// Stands in for the game's function. Runs on the game's drawing threads: no locks, no log, nothing allocated.
+unsafe extern "C" fn cr_character(frame: usize, item: *const usize) -> usize {
+    let dh = unsafe { *item };
+    if dh != 0 && CR_OUT.iter().any(|x| x.load(RdRel) == dh) {
+        CR_LEFT.fetch_add(1, RdRel);
+        return 0;
+    }
+    let f: unsafe extern "C" fn(usize, *const usize) -> usize = unsafe { core::mem::transmute(CR_ORIG.load(RdRel)) };
+    let r = unsafe { f(frame, item) };
+    if unsafe { core::ptr::read_volatile(game_addr(CR_USED) as *const u32) >= core::ptr::read_volatile(game_addr(CR_SPACE) as *const u32) } {
+        CR_FULL.fetch_add(1, RdRel);
+    }
+    r
+}
+
+fn cr_calls() -> [viper_rt::hooks::CallSite; 1] {
+    [viper_rt::hooks::CallSite { call_rva: CR_SITE, original_rva: CR_FN, replacement: cr_character as *const core::ffi::c_void }]
+}
+
+/// The draw handlers of the coats there are now, and whether each belongs to the played character. Every half second.
+pub fn coat_rays(coats: &[(usize, bool)]) {
+    let set = NATIVE_COAT_RAYS.load(RdRel);
+    if CR_STATE.load(RdRel) == 0 {
+        if coats.is_empty() || set == 2 {
+            return;
+        }
+        let base = viper_rt::hooks::game_base();
+        CR_ORIG.store(base + CR_FN as usize, RdOut);
+        // SAFETY: the game's own image, its code is compared first; `cr_character` has the shape of the function it stands in for.
+        let r = unsafe { viper_rt::hooks::redirect_with_tail_jumps(base, viper_rt::hooks::game_size(), &cr_calls(), &[]) };
+        let ok = matches!(r, Ok(viper_rt::hooks::HookStatus::Installed));
+        CR_STATE.store(if ok { 1 } else { 2 }, RdOut);
+        crate::log!("fur coat rays: {}", if ok { "on" } else { "OFF, the game's call is not as expected: shadows can jump with two coats" });
+    }
+    if CR_STATE.load(RdRel) != 1 {
+        return;
+    }
+    let space = rd_chk::<u32>(game_addr(CR_SPACE)).unwrap_or(0);
+    let mut out = [0usize; 8];
+    for (o, c) in out.iter_mut().zip(coats.iter().filter(|c| !coat_in_rays(set, space, c.1))) {
+        *o = c.0;
+    }
+    let mut new = false;
+    for (x, o) in CR_OUT.iter().zip(out) {
+        new |= x.swap(o, RdRel) != o;
+    }
+    static LINES: RdU32 = RdU32::new(0);
+    static SAID: RdU32 = RdU32::new(0);
+    let (left, full) = (CR_LEFT.load(RdRel), CR_FULL.load(RdRel));
+    let more = full.wrapping_sub(SAID.load(RdRel)) >= 1000 || (full != 0 && SAID.load(RdRel) == 0);
+    if (new || more) && LINES.fetch_add(1, RdRel) < 60 {
+        SAID.store(full, RdRel);
+        crate::log!("fur coat rays: {} of {} coats left out (setting {set}), space for {space} points; left out {left} times, space full {full} times", out.iter().filter(|o| **o != 0).count(), coats.len());
+    }
+}
+
+/// The draw handler of a character that wears the coat `item` and nothing else. None for everybody else.
+pub fn coat_handler(ped: &crate::Ped<'_>, items: &[u32]) -> Option<(usize, usize)> {
+    use viper_rt::layout::game::ped_outfit as po;
+    let dh = ped_draw_handler(ped);
+    if !plausible(dh) {
+        return None;
+    }
+    render_data_ptrs(dh).into_iter().find_map(|r| {
+        if rd_chk::<u32>(r + nm::RD_COMP_COUNT)? != 1 {
+            return None;
+        }
+        let rec = rd_chk::<usize>(r + nm::RD_COMP_RECORDS).filter(|&x| plausible(x))?;
+        let item = rd_chk::<u32>(rec + po::RDREC_ITEM_HASH)?;
+        items.iter().position(|&i| i == item).map(|k| (dh, k))
+    })
+}
+
 /// Puts the game's calls back (the mod is being unloaded).
 pub fn ray_dim_uninstall() {
+    if CR_STATE.swap(0, RdRel) == 1 {
+        // SAFETY: checked and redirected by coat_rays.
+        unsafe { viper_rt::hooks::restore_calls(viper_rt::hooks::game_base(), &cr_calls()) };
+    }
     if RD_STATE.swap(0, RdRel) == 1 {
         // SAFETY: checked and redirected by rd_install.
         unsafe { viper_rt::hooks::restore_calls(viper_rt::hooks::game_base(), &rd_calls()) };
@@ -18481,7 +18704,7 @@ fn glow_texture(g: &Game<'_>, key: &str) -> Result<Option<usize>, ()> {
             // one colour per tile: smaller copies would let a tile's glow run into the dark one beside it
             use core::sync::atomic::Ordering::Relaxed;
             let mips = crate::textures::DDS_MIPS.swap(false, Relaxed);
-            let t = tex_from_file(g, "viper_glow_coat", key, false);
+            let t = tex_from_file(g, &alloc::format!("viper_glow_coat{}", st.len()), key, false);
             crate::textures::DDS_MIPS.store(mips, Relaxed);
             crate::log!("fur coat glow: map {} from {key}", if t.is_some() { "made" } else { "NOT usable" });
             t
@@ -18491,7 +18714,7 @@ fn glow_texture(g: &Game<'_>, key: &str) -> Result<Option<usize>, ()> {
         } else if let Some(k) = (1..=3u8).find(|k| key.ends_with(&*alloc::format!("_coat_wet{k}.tex"))) {
             use core::sync::atomic::Ordering::Relaxed;
             let mips = crate::textures::DDS_MIPS.swap(false, Relaxed);
-            let t = tex_from_file(g, &alloc::format!("viper_wet_coat{k}"), key, true);
+            let t = tex_from_file(g, &alloc::format!("viper_wet_coat{k}_{}", st.len()), key, true);
             crate::textures::DDS_MIPS.store(mips, Relaxed);
             crate::log!("fur coat wet: picture {k} {} from {key}", if t.is_some() { "made" } else { "NOT usable" });
             t
@@ -18798,6 +19021,19 @@ pub fn coat_groups(g: &Game<'_>, item: u32, (handle, owner, address): ([u64; 2],
         }
     }
     Some((dh, near, far))
+}
+
+#[cfg(test)]
+mod coat_ray_tests {
+    use super::*;
+    #[test]
+    fn a_coat_only_when_there_is_room() {
+        // the game's three sizes
+        for (space, one) in [(0x10_0000, false), (0x30_0000, true), (0x60_0000, true)] {
+            assert_eq!((coat_in_rays(3, space, true), coat_in_rays(3, space, false)), (one, false));
+        }
+        assert!(!coat_in_rays(0, 0x60_0000, true) && coat_in_rays(1, 1, true) && !coat_in_rays(1, 1, false) && coat_in_rays(2, 1, false));
+    }
 }
 
 #[cfg(test)]

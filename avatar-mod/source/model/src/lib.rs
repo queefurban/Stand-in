@@ -3028,6 +3028,7 @@ fn parse_facial_from_mod(m: &mut Mod) -> (FacialTarget, FacialController) {
 }
 
 pub fn register(m: &mut Mod) {
+    viper::native_mesh::pose_room_early(pose_room_wanted());
     m.author("VIper").description(
         "Model Replacement and character swap: replace any ped, vehicle, or object with another in-game model (forced outfits, Appearance Menu presets, copy the nearest NPC) or an external .glb / .vrm 3D mesh, plus native facial expression control.",
     );
@@ -4633,6 +4634,15 @@ fn libm_cos(x: f32) -> f32 {
 // Config parsing
 // =================================================================================================
 
+/// `native_pose_room = false` in the live toml switches the larger pools off. Read by itself: the rest of that file comes too late.
+fn pose_room_wanted() -> bool {
+    let text = read_config_toml().unwrap_or_default();
+    !alloc::string::String::from_utf8_lossy(&text).lines().any(|l| {
+        let mut kv = l.split('#').next().unwrap_or("").splitn(2, '=');
+        kv.next().map(str::trim) == Some("native_pose_room") && kv.next().map(str::trim) == Some("false")
+    })
+}
+
 fn parse_glb_defaults(m: &mut Mod) -> GlbDefaults {
     let mut opts = GlbDefaults::default();
     if let Some(v) = m.setting("scale").and_then(parse_f32) {
@@ -5948,6 +5958,7 @@ fn apply_live_toml(s: &mut FrontendState, g: &Game<'_>, text: &str) {
     viper::native_mesh::NATIVE_HEAD_FOLD.store(get_bool("native_first_person").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_HEAD_FOLD_M.store(get("native_first_person_m").and_then(parse_f32).unwrap_or(0.24).clamp(0.05, 1.0).to_bits(), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_ONE_LIST.store(get_bool("native_one_list").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
+    viper::native_mesh::NATIVE_COAT_RAYS.store(get("native_coat_rays").and_then(|v| v.trim().parse::<u32>().ok()).unwrap_or(3).min(3), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_FAR_COPY.store(get_bool("native_far_copy").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_DISTANCE_PROBE.store(get_bool("native_distance_probe").unwrap_or(false), core::sync::atomic::Ordering::Relaxed);
     viper::native_mesh::NATIVE_FAR_SAFE.store(get_bool("native_far_safe").unwrap_or(true), core::sync::atomic::Ordering::Relaxed);
