@@ -304,10 +304,10 @@ class Library:
         try:
             v.write_copy(os.path.join(d, "preview.glb"), for_blender=False)
             write_json(os.path.join(d, "preview-format.json"), PREVIEW_FORMAT)
-            t = v.thumbnail()
-            if t and bytes(t[:4]) == b"\x89PNG":
+            pic, kind = v.thumbnail() or (b"", "")
+            if kind == "png":  # without one the window takes its own picture
                 with open(os.path.join(d, "thumb.png"), "wb") as f:
-                    f.write(t)
+                    f.write(pic)
         except Exception as e:
             shutil.rmtree(d, ignore_errors=True)
             raise Bad(f"The preview couldn't be made ({type(e).__name__}: {e}).")
