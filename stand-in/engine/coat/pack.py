@@ -27,10 +27,12 @@ def main():
     lines = ["standin-coat 1", "# Stand-In fur coat: fingerprints and moving parts. Written by the converter.", "picture " + key]
     for f in ("additem.txt", "manifest.txt", "picture.ttpf", "picture.txt"): b = (out / f).read_bytes(); lines.append("file %s %d %s -1" % (f, len(b), hashlib.sha256(b).hexdigest()))
     for s in ("+hi", "", "+lo"): lines.append("file %s %d %s %d" % (names[1] + s + ".zdd", *shas[s]))
-    for e in B["swing"]: lines.append("extra %d %d %d" % (e["joint"], e["bone"], role[e["anchor"]]))
+    # with its joint's place: the drawing module then gives skin and hairs the same size when the game stretches the body bone
+    J, root_ = [ast.literal_eval(str(j)) for j in z["joints"]], z["root"].astype(float); at = lambda p: " ".join("%.5f" % v for v in p); assert len(J) == springs
+    for e in B["swing"]: assert J[e["joint"]]["anchor"] == e["anchor"]; lines.append("extra %d %d %d %s" % (e["joint"], e["bone"], role[e["anchor"]], at(J[e["joint"]]["head"])))
     for e in B["fingers"]:   # the avatar mod counts the fingers on after the swinging joints
         mx = np.average(x, weights=F[:, e["joint"]] + 1e-12); side = min("LR", key=lambda s: abs(hand[s] - mx)); assert mx * hand[side] > 0, (e, mx)
-        lines.append("extra %d %d %d" % (springs + e["joint"], e["bone"], role[side + "_Hand"]))
+        w = F[:, e["joint"]]; lines.append("extra %d %d %d %s" % (springs + e["joint"], e["bone"], role[side + "_Hand"], at(w @ root_ / w.sum())))
     parts = [e["bone"] for e in B["swing"] + B["fingers"]]; body = {}
     for n in T["roles"]:
         if n in B["skin"]: body.setdefault(B["skin"][n], role[n])

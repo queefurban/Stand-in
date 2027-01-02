@@ -7,7 +7,7 @@
 namespace modmee::coat {
 struct Bone {uint32_t id;int index,parent;float at[3],rot[4];}; // parent = place in this list
 struct Role {int bone,other;};
-struct Extra {int joint,bone,anchor;};
+struct Extra {int joint,bone,anchor;float at[3];bool even;}; // at: its joint in bind space; even: known
 inline constexpr int bones=358,roles=24,pelvis=1;
 inline constexpr Bone boneOfJason[bones]={
     {0x6686685cu,0,-1,{0.0f,0.01212f,0.05605f},{0.0f,0.0f,1.0f,0.0f}},
@@ -785,8 +785,8 @@ inline constexpr Role roleOfLucia[roles]={
 inline constexpr int extras=64,shifts=48,shapes=36,carriers=96;
 struct Shift {int bone,anchor;bool onExtra;float at[36][3];};
 // A patch of hair tips: its bone goes with its anchor plus a push. Bind space, metres.
-inline constexpr int tips=32;
-struct Tip {int bone,anchor;bool onExtra;float mid[3],lay[3],wet[3],fwd,back,side,hz;};
+inline constexpr int tips=96;
+struct Tip {int bone,anchor;bool onExtra;float mid[3],lay[3],wet[3],fwd,back,side,hz,beat;}; // beat: 0 to 1, when it swings; below 0 = a patch of the old kind, all its hairs at once
 // Place in `bone` of a bone by its number, and whether no other bone of the list hangs on it.
 struct Places {short at[1024];bool leaf[1024];};
 inline constexpr Places placesIn(const Bone (&bone)[bones]){Places t{};for(auto& x:t.at)x=-1;for(int i=0;i<bones;++i){t.at[bone[i].index]=short(i);t.leaf[i]=true;}for(int i=0;i<bones;++i)if(bone[i].parent>=0)t.leaf[bone[i].parent]=false;return t;}

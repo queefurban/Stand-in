@@ -54,7 +54,8 @@ HAD AN EARLIER VERSION?
 
   New in 2.5.3: BODY SLIDERS. Change your avatar's blendshapes right in Stand-In, and see every
   slider on the model while you move it. Fur no longer leaves bald spots beside straps, cuffs
-  and manes, on the belly or on the front of Lucia's thighs. Convert and Install an avatar again to get both.
+  and manes, on the belly or on the front of Lucia's thighs.
+  In the wind it moves in tufts and strands. Convert and Install an avatar again to get all this.
   New in 2.5.2: VRMs with a thumbnail picture inside can be added.
   New in 2.5.1: steady shadows and glowing fur when Jason and Lucia BOTH have fur. Coming from
   2.5.0 you don't have to convert or install your avatars again.

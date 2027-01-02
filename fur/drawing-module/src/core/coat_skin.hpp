@@ -169,6 +169,17 @@ inline Xf through(const Xf& w,const Bone& b,const float* g,const Bone& c){
     }
     return r;
 }
+// The body bone as moving part `k` goes with it. The game makes some bones wider one way than another (the chest while
+// breathing, up to 7 %). A bone that is turned differently can't copy that, and the skin's bone and the hairs' one are turned
+// differently: they came apart by a centimetre. So the part takes the middle size, and its joint stays where the body has it.
+inline Xf evened(const Xf& w,const Bone& b,int k,const float* g){
+    if(k<0 || k>=extraCount || !extra[k].even)return w;
+    const float* h=extra[k].at;float p[3]={h[0],h[1],h[2]},to[3],got[3];
+    if(g)for(int i=0;i<3;++i)p[i]=g[4*i]*h[0]+g[4*i+1]*h[1]+g[4*i+2]*h[2]+g[4*i+3];
+    Xf r=w;const float m=std::cbrt(w.size[0]*w.size[1]*w.size[2]);for(float& x:r.size)x=m;
+    place(w,b,p,to);place(r,b,p,got);for(int i=0;i<3;++i)r.at[i]+=to[i]-got[i];
+    return r;
+}
 // What `shift[k]` does to its points in bind space: first the shape, then the turn of its anchor.
 inline int shifted(const Skin& s,int k,float* g){
     const auto& h=shift[k];
@@ -202,24 +213,27 @@ inline int dress(float* buf,const int16_t* map,int n,int count,const Skin& s,Bre
         const auto& e=extra[k];
         const int c=e.bone,a=role[e.anchor].bone,r=s.real[e.anchor]>=0 && ok[s.real[e.anchor]]?s.real[e.anchor]:a;
         if(!ok[c] || !ok[r])continue;
-        want[c]=through(was[r],bone[r],s.has[k]?s.turn[k]:nullptr,bone[c]);moved[c]=true;
+        const float* m=s.has[k]?s.turn[k]:nullptr;
+        want[c]=through(evened(was[r],bone[r],k,m),bone[r],m,bone[c]);moved[c]=true;
     }
     for(int k=0;k<shiftCount;++k){
         float g[12];
         const int c=shift[k].bone,r=shifted(s,k,g),a=shift[k].onExtra?role[extra[shift[k].anchor].anchor].bone:role[shift[k].anchor].bone,b=ok[r]?r:a;
         if(!ok[c] || !ok[b])continue;
-        want[c]=through(was[b],bone[b],g,bone[c]);moved[c]=true;
+        const int e=shift[k].onExtra?shift[k].anchor:-1;
+        want[c]=through(evened(was[b],bone[b],e,e>=0 && s.has[e]?s.turn[e]:nullptr),bone[b],g,bone[c]);moved[c]=true;
     }
     for(int k=0;k<tipCount;++k){
         const auto& h=tip[k];const float* m=h.onExtra && s.has[h.anchor]?s.turn[h.anchor]:nullptr;
         const int part=h.onExtra?extra[h.anchor].anchor:h.anchor,a=role[part].bone,r=s.real[part]>=0 && ok[s.real[part]]?s.real[part]:a,c=h.bone;
         if(!ok[c] || !ok[r])continue;
+        const Xf body=evened(was[r],bone[r],h.onExtra?h.anchor:-1,m);
         // where the skin has the middle of the patch, and a little further along its two directions
-        auto at=[&](const float* d,float f,float* o){float p[3],t[3];for(int i=0;i<3;++i)t[i]=p[i]=h.mid[i]+(d?d[i]*f:0.f);if(m)for(int i=0;i<3;++i)t[i]=m[4*i]*p[0]+m[4*i+1]*p[1]+m[4*i+2]*p[2]+m[4*i+3];place(was[r],bone[r],t,o);};
+        auto at=[&](const float* d,float f,float* o){float p[3],t[3];for(int i=0;i<3;++i)t[i]=p[i]=h.mid[i]+(d?d[i]*f:0.f);if(m)for(int i=0;i<3;++i)t[i]=m[4*i]*p[0]+m[4*i+1]*p[1]+m[4*i+2]*p[2]+m[4*i+3];place(body,bone[r],t,o);};
         float p[3],lay[3],flat[3],got[3];at(nullptr,0,p);at(h.lay,.01f,lay);at(h.wet,1.f,flat);
         float l=0;for(int i=0;i<3;++i){lay[i]-=p[i];flat[i]-=p[i];l+=lay[i]*lay[i];}l=std::sqrt(l);if(!(l>1e-5f))continue;for(float& x:lay)x/=l;
         if(air)air->patch(k,h,p,lay,flat);
-        want[c]=through(was[r],bone[r],m,bone[c]);place(want[c],bone[c],h.mid,got); // an unevenly sized bone can't be copied exactly: exact in the middle of the patch
+        want[c]=through(body,bone[r],m,bone[c]);place(want[c],bone[c],h.mid,got); // an unevenly sized bone can't be copied exactly: exact in the middle of the patch
         for(int i=0;i<3;++i)want[c].at[i]+=p[i]-got[i]+(air?air->out[k][i]:0.f);
         moved[c]=true;
     }
@@ -274,6 +288,7 @@ struct Carry {
             Xf w;
             if(!load(buf+12*(n+1+h),w) || !load(buf+12*(n+1+p),up[i]))return false;
             const float* turn=own && s.has[part]?s.turn[part]:nullptr;
+            w=evened(w,bone[from],own?part:-1,turn);
             want[i]=through(w,bone[from],turn,c);
             // The body's bones aren't quite the same size in every direction, and this one can be half a metre from its part: with its joint where the hairs' is, nothing adds up.
             const auto& hair=bone[own?extra[part].bone:from];const Xf to=through(w,bone[from],turn,hair);
@@ -442,9 +457,10 @@ inline Fit compare(const float* body,const int16_t* bodyMap,int bodyN,int bodyCo
     Xf a,b;
     if(!get(body,bodyMap,bodyN,bodyCount,pelvis,a) || !get(coat,coatMap,coatN,coatCount,pelvis,b))return f;
     double sum=0;
-    auto test=[&](int from,const float* g,int carrier,int name){
+    auto test=[&](int from,const float* g,int carrier,int name,int part=-1,const float* turned=nullptr){
         Xf x,y;
         if(!get(body,bodyMap,bodyN,bodyCount,from,x) || !get(coat,coatMap,coatN,coatCount,carrier,y)){++f.missing;return;}
+        x=evened(x,bone[from],part,turned);
         for(int k=0;k<4;++k){ // the joint and a point 8 cm along each axis
             float p[3]={bone[carrier].at[0],bone[carrier].at[1],bone[carrier].at[2]},u[3],v[3];
             if(k)p[k-1]+=.08f;
@@ -461,9 +477,9 @@ inline Fit compare(const float* body,const int16_t* bodyMap,int bodyN,int bodyCo
     for(int k=0;k<roles;++k)test(s.real[k]>=0?s.real[k]:role[k].bone,nullptr,role[k].bone,k);
     for(int k=0;k<extraCount;++k){
         const int r=s.real[extra[k].anchor]>=0?s.real[extra[k].anchor]:role[extra[k].anchor].bone;
-        test(r,s.has[k]?s.turn[k]:nullptr,extra[k].bone,roles+k);
+        test(r,s.has[k]?s.turn[k]:nullptr,extra[k].bone,roles+k,k,s.has[k]?s.turn[k]:nullptr);
     }
-    for(int k=0;k<shiftCount;++k){float g[12];const int r=shifted(s,k,g);test(r,g,shift[k].bone,roles+extras+k);}
+    for(int k=0;k<shiftCount;++k){float g[12];const int r=shifted(s,k,g);const int e=shift[k].onExtra?shift[k].anchor:-1;test(r,g,shift[k].bone,roles+extras+k,e,e>=0 && s.has[e]?s.turn[e]:nullptr);}
     f.mean=f.compared?float(sum/f.compared):0;
     return f;
 }

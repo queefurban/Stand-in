@@ -17,7 +17,7 @@ def main():
     ref = game_files.get(game, "jason", cache, H / "bin/vicerpf.exe")
     with tempfile.TemporaryDirectory(prefix="si", ignore_cleanup_errors=True) as t:
         work = Path(t).resolve() / "c"; work.mkdir()
-        for pct, text, *cmd in ((88, "Making the fur coat (about a minute)", "coat.py", work, hairs, ref, who), (95, "Tying every hair to the skin", "tie.py", work, hairs, who), (97, "Packing the fur", "pack.py", work, hairs, out / "job.json"), (98, "Checking the fur", "check.py", work)):
+        for pct, text, *cmd in ((88, "Making the fur coat (about a minute)", "coat.py", work, hairs, ref, who), (95, "Tying every hair to the skin", "tie.py", work, hairs, who), (97, "Packing the fur", "pack.py", work, hairs, out / "job.json"), (98, "Giving tufts and strands a beat of their own", "rhythm.py", work / "ready" / name, who), (99, "Checking the fur", "check.py", work)):
             say("@@STEP", pct, text); r = subprocess.run([sys.executable, "-I", "-B", str(H / cmd[0]), *map(str, cmd[1:])], capture_output=True, creationflags=LOW); log.write("---- %s, %.0f s\n%s%s\n" % (cmd[0], time.time() - t0, r.stdout.decode(errors="replace"), r.stderr.decode(errors="replace"))); log.flush()
             if r.returncode: raise RuntimeError(cmd[0])
         shutil.rmtree(done, ignore_errors=True); done.mkdir(); shutil.copytree(work / "ready" / name, done / name)
